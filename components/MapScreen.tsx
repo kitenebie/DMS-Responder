@@ -30,6 +30,14 @@ import { locationService, type LocationCoords } from './services/locationService
 import { useRouteStore } from './routeStore';
 import { Icon } from './Icon';
 import {
+  ONLINE_NOMINATIM_URL,
+  ONLINE_MARTIN_API,
+  OFFLINE_MAPLIBRE_API_URL,
+  OFFLINE_MARTIN_API,
+  OFFLINE_NOMINATIM_URL,
+} from '../src/config/maps';
+import {
+  createOfflineSatelliteStyle,
   createOpenFreeMapDarkStyle,
   loadLatestOpenFreeMapLightStyle,
   OPEN_FREE_MAP_LIGHT_STYLE,
@@ -40,7 +48,7 @@ import {
 let lastMapNetworkTimeoutLogMs = 0;
 
 // OSM Nominatim API for reverse geocoding
-const OSM_REVERSE_GEOCODE_URL = 'https://nominatim.openstreetmap.org/reverse';
+const reverseEndpoint = (base: string) => base.endsWith('/reverse') ? base : base + '/reverse';
 
 interface MapScreenProps {
   onMapPress?: () => void;
@@ -56,6 +64,7 @@ interface MapScreenProps {
   isFollowingUser?: boolean;
   onFollowingUserChange?: (following: boolean) => void;
   markerKey?: string | null;
+  useOfflineMap?: boolean;
 }
 
 interface RouteGeometry {
@@ -208,6 +217,7 @@ const MapScreen = memo(function MapScreen({
   isFollowingUser: isFollowingUserProp,
   onFollowingUserChange,
   markerKey,
+  useOfflineMap = false,
 }: MapScreenProps) {
   const insets = useSafeAreaInsets();
   const fullscreenBottomInset = isFullscreen ? Math.max(insets.bottom, 16) : 0;
@@ -337,6 +347,8 @@ const MapScreen = memo(function MapScreen({
   useEffect(() => {
     let isMounted = true;
 
+    setUseFallbackMapStyle(false);
+    if (useOfflineMap || ONLINE_MARTIN_API) return;
     void loadLatestOpenFreeMapLightStyle().then((latestStyle) => {
       if (isMounted && latestStyle) {
         setOpenFreeMapStyle(latestStyle);
@@ -346,7 +358,7 @@ const MapScreen = memo(function MapScreen({
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [useOfflineMap]);
 
   const isValidHeading = useCallback((value: unknown): value is number => {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -450,7 +462,7 @@ const MapScreen = memo(function MapScreen({
   const fetchUserAddress = useCallback(async (latitude: number, longitude: number) => {
     try {
       const response = await fetch(
-        `${OSM_REVERSE_GEOCODE_URL}?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`,
+        `${reverseEndpoint(useOfflineMap ? OFFLINE_NOMINATIM_URL : ONLINE_NOMINATIM_URL)}?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`,
         {
           headers: {
             'User-Agent': 'EM-DispatchResponder/1.0',
@@ -480,7 +492,7 @@ const MapScreen = memo(function MapScreen({
       console.log('Error fetching address:', error);
       setUserAddress(`${latitude.toFixed(4)}, ${longitude.toFixed(4)}`);
     }
-  }, []);
+  }, [useOfflineMap]);
 
   // Initialize location and address
   useEffect(() => {
@@ -530,16 +542,28 @@ const MapScreen = memo(function MapScreen({
     );
   }, [normalizedIncident, userLocation]);
 
+  const offlineTileUrls = useMemo(() => {
+    const source = OFFLINE_MARTIN_API.split('/').pop();
+    return [
+      OFFLINE_MARTIN_API && `${OFFLINE_MARTIN_API}/{z}/{x}/{y}`,
+      OFFLINE_MAPLIBRE_API_URL && source && `${OFFLINE_MAPLIBRE_API_URL}/tiles/${source}/{z}/{x}/{y}`,
+    ].filter((url): url is string => Boolean(url));
+  }, []);
+
   const currentMapStyle = useMemo(
     () =>
-      useFallbackMapStyle
+      !useOfflineMap && ONLINE_MARTIN_API && !useFallbackMapStyle
+        ? createOfflineSatelliteStyle([ONLINE_MARTIN_API + '/{z}/{x}/{y}'])
+        : useOfflineMap && offlineTileUrls.length
+        ? createOfflineSatelliteStyle(offlineTileUrls)
+        : useFallbackMapStyle
         ? isDarkMode
           ? OPEN_STREET_MAP_DARK_FALLBACK_STYLE
           : OPEN_STREET_MAP_FALLBACK_STYLE
         : isDarkMode
           ? createOpenFreeMapDarkStyle(openFreeMapStyle)
           : openFreeMapStyle,
-    [isDarkMode, openFreeMapStyle, useFallbackMapStyle]
+    [isDarkMode, offlineTileUrls, openFreeMapStyle, useFallbackMapStyle, useOfflineMap]
   );
 
   // Reset route state when destination changes (incident changes).

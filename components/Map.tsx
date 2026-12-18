@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import {
 import { Incident as IncidentType } from '@/types';
 import MapScreen from './MapScreen';
 import GoogleMapScreen from './GoogleMapScreen';
+import { getNetworkMode, subscribeNetworkMode } from '../lib/Domain';
 
 export type MapProvider = 'google' | 'maplibre';
 
@@ -96,9 +97,12 @@ export const Map: React.FC<MapProps> = ({
   const [isMovingBearingEnabledLocal, setIsMovingBearingEnabledLocal] = useState(false);
   const [mapProviderLocal, setMapProviderLocal] = useState<MapProvider>('google');
   const [fallbackMessage, setFallbackMessage] = useState<string | null>(null);
+  const [useOfflineMap, setUseOfflineMap] = useState(getNetworkMode() !== 'online');
   const isMovingBearingEnabled = isMovingBearingEnabledProp ?? isMovingBearingEnabledLocal;
   const setIsMovingBearingEnabled = onMovingBearingChange ?? setIsMovingBearingEnabledLocal;
   const mapProvider = mapProviderProp ?? mapProviderLocal;
+
+  useEffect(() => subscribeNetworkMode((mode) => setUseOfflineMap(mode !== 'online')), []);
 
   const setMapProvider = (provider: MapProvider) => {
     setMapProviderLocal(provider);
@@ -107,12 +111,13 @@ export const Map: React.FC<MapProps> = ({
 
   const resolvedMapHeight = mapHeight ?? (isFullscreen ? Dimensions.get('window').height : 600);
   const canRenderNativeMap = isMapLibreAvailable();
-  const canRenderGoogleMap = isGoogleMapsAvailable();
+  const canRenderGoogleMap = !useOfflineMap && isGoogleMapsAvailable();
   const activeProvider = mapProvider === 'google' && canRenderGoogleMap ? 'google' : 'maplibre';
 
   const selectProvider = (provider: MapProvider) => {
     setMapProvider(provider);
     setFallbackMessage(null);
+    setUseOfflineMap(getNetworkMode() !== 'online');
   };
 
   return (
@@ -197,6 +202,7 @@ export const Map: React.FC<MapProps> = ({
               onGoogleMapUnavailable={(reason) => {
                 setMapProvider('maplibre');
                 setFallbackMessage(reason);
+                setUseOfflineMap(getNetworkMode() !== 'online');
               }}
             />
           </View>
@@ -216,6 +222,7 @@ export const Map: React.FC<MapProps> = ({
               onFollowingUserChange={onFollowingUserChange}
               isActive={isActive}
               markerKey={markerKey}
+              useOfflineMap={useOfflineMap}
             />
           </View>
         ) : (

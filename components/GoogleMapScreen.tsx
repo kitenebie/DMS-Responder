@@ -64,22 +64,25 @@ const createGoogleMapHtml = (apiKey: string, mapId: string, isDarkMode: boolean)
   const send = (type, extra = {}) => window.ReactNativeWebView?.postMessage(JSON.stringify({ type, ...extra }));
   const asLatLng = (point) => ({ lat: point.latitude, lng: point.longitude });
   window.gm_authFailure = () => send('map-error', { message: 'Google Maps authentication failed.' });
+  const hideGoogleMapWhenOffline = () => !navigator.onLine && send('map-error', { message: 'No internet connection. MapLibre is now active.' });
+  window.addEventListener('offline', hideGoogleMapWhenOffline);
+  hideGoogleMapWhenOffline();
   window.updateResponderMap = (payload) => {
     if (!map || !payload) return;
     if (payload.userLocation) {
       const position = asLatLng(payload.userLocation);
-      if (!responderMarker) responderMarker = new google.maps.Marker({ position, map, title: 'Your location', icon: { path: google.maps.SymbolPath.CIRCLE, scale: 8, fillColor: '#2563EB', fillOpacity: 1, strokeColor: '#FFFFFF', strokeWeight: 3 } });
+      if (!responderMarker) responderMarker = new google.maps.Marker({ position, map, title: 'Your location', zIndex: 1000, icon: { path: google.maps.SymbolPath.CIRCLE, scale: 8, fillColor: '#2563EB', fillOpacity: 1, strokeColor: '#FFFFFF', strokeWeight: 3 } });
       else responderMarker.setPosition(position);
       if (payload.followUser) map.panTo(position);
     }
     if (payload.destination) {
       const position = { lat: payload.destination.lat, lng: payload.destination.lng };
-      if (!destinationMarker) destinationMarker = new google.maps.Marker({ position, map, title: payload.destinationTitle || 'Incident destination' });
+      if (!destinationMarker) destinationMarker = new google.maps.Marker({ position, map, title: payload.destinationTitle || 'Incident destination', zIndex: 1001 });
       else destinationMarker.setPosition(position);
     } else if (destinationMarker) { destinationMarker.setMap(null); destinationMarker = null; }
     if (Array.isArray(payload.routeCoordinates) && payload.routeCoordinates.length > 1) {
       const path = payload.routeCoordinates.map(([lng, lat]) => ({ lat, lng }));
-      if (!routePolyline) routePolyline = new google.maps.Polyline({ map, path, strokeColor: '#2563EB', strokeWeight: 7, strokeOpacity: 0.92 });
+      if (!routePolyline) routePolyline = new google.maps.Polyline({ map, path, strokeColor: '#2563EB', strokeWeight: 7, strokeOpacity: 0.92, zIndex: 1 });
       else routePolyline.setPath(path);
     } else if (routePolyline) { routePolyline.setMap(null); routePolyline = null; }
   };

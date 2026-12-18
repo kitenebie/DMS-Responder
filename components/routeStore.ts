@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { OPEN_ROUTE_SERVICE_API_KEY } from '../src/config/maps';
-import { OSRM_BASE_URL } from '../src/config/route';
+import { getNetworkMode } from '../lib/Domain';
+import { getOsrmBaseUrl } from '../src/config/route';
 
 interface RouteGeometry {
   type: 'LineString';
@@ -119,8 +120,8 @@ const requestOsrmRoute = async (
   params: Parameters<RouteState['fetchRoute']>[0],
   profile: 'driving' | 'foot'
 ): Promise<CachedRoute> => {
-  const osrmProfile = profile === 'foot' ? 'foot' : 'driving';
-  const url = `${OSRM_BASE_URL}/${osrmProfile}/${params.userLng},${params.userLat};${params.destLng},${params.destLat}?overview=full&geometries=geojson&steps=true`;
+  if (profile === 'foot') throw new Error('Walking routes require OpenRouteService.');
+  const url = `${getOsrmBaseUrl()}/driving/${params.userLng},${params.userLat};${params.destLng},${params.destLat}?overview=full&geometries=geojson&steps=true`;
   const response = await fetch(url, { headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`OSRM route request failed: ${response.status}`);
 
@@ -196,7 +197,8 @@ export const useRouteStore = create<RouteState>((set, get) => ({
   setRouteProfile: (routeProfile) => set({ routeProfile }),
   fetchRoute: async (params) => {
     const profile = get().routeProfile;
-    const key = routeKey({ ...params, profile });
+    const useOrs = getNetworkMode() === 'online' && Boolean(OPEN_ROUTE_SERVICE_API_KEY);
+    const key = getOsrmBaseUrl() + ':' + useOrs + ':' + routeKey({ ...params, profile });
     activeRouteKey = key;
     for (const [cachedKey, route] of routeCache) {
       if (route.expiresAt <= Date.now()) routeCache.delete(cachedKey);
@@ -217,7 +219,7 @@ export const useRouteStore = create<RouteState>((set, get) => ({
     const existingRequest = inFlightRoutes.get(key);
     const request =
       existingRequest ??
-      requestOpenRouteService(params, profile).finally(() => {
+      (useOrs ? requestOpenRouteService : requestOsrmRoute)(params, profile).finally(() => {
         inFlightRoutes.delete(key);
       });
     if (!existingRequest) inFlightRoutes.set(key, request);
@@ -237,7 +239,7 @@ export const useRouteStore = create<RouteState>((set, get) => ({
         routeProvider: route.provider,
         isRouteLoading: false,
         error:
-          route.provider === 'osrm' ? 'OpenRouteService limit reached. Using OSRM route.' : null,
+          useOrs && route.provider === 'osrm' ? 'OpenRouteService limit reached. Using OSRM route.' : null,
       });
     } catch (error) {
       if (activeRouteKey === key) {

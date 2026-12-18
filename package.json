@@ -1,6 +1,7 @@
 {
   "name": "responder",
   "version": "1.0.0",
+  "packageManager": "pnpm@11.10.0",
   "scripts": {
     "android": "expo run:android",
     "ios": "expo run:ios",

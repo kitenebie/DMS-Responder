@@ -1,16 +1,18 @@
-const OPEN_FREE_MAP_TILEJSON_URL = 'https://tiles.openfreemap.org/planet';
+import { ONLINE_MAPLIBRE_API_URL } from '../src/config/maps';
+
+const OPEN_FREE_MAP_TILEJSON_URL = ONLINE_MAPLIBRE_API_URL + '/planet';
 
 // A local bootstrap template keeps MapLibre from waiting for a remote style or
 // TileJSON document during setup. OpenFreeMap serves dated tile snapshots with
 // long cache lifetimes; the app refreshes this template in the background.
 const OPEN_FREE_MAP_BOOTSTRAP_TILE_TEMPLATE =
-  'https://tiles.openfreemap.org/planet/20260830_080001_pt/{z}/{x}/{y}.pbf';
+  ONLINE_MAPLIBRE_API_URL + '/planet/20260830_080001_pt/{z}/{x}/{y}.pbf';
 
 const MAP_LABEL = ['coalesce', ['get', 'name:latin'], ['get', 'name_en'], ['get', 'name']];
 
 export const createOpenFreeMapLightStyle = (tileTemplate: string) => ({
   version: 8,
-  glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+  glyphs: ONLINE_MAPLIBRE_API_URL + '/fonts/{fontstack}/{range}.pbf',
   sources: {
     openmaptiles: {
       type: 'vector',
@@ -266,6 +268,14 @@ export const createOpenFreeMapLightStyle = (tileTemplate: string) => ({
   ],
 });
 
+export const createOfflineSatelliteStyle = (tiles: string[]) => ({
+  version: 8,
+  sources: {
+    offlineSatellite: { type: 'raster', tiles, tileSize: 256, minzoom: 10, maxzoom: 20 },
+  },
+  layers: [{ id: 'offline-satellite', type: 'raster', source: 'offlineSatellite' }],
+});
+
 export const OPEN_FREE_MAP_LIGHT_STYLE = createOpenFreeMapLightStyle(
   OPEN_FREE_MAP_BOOTSTRAP_TILE_TEMPLATE
 );
@@ -346,7 +356,7 @@ let latestStylePromise: Promise<object | null> | null = null;
 
 const isUsableTileTemplate = (value: unknown): value is string =>
   typeof value === 'string' &&
-  value.startsWith('https://tiles.openfreemap.org/') &&
+  value.startsWith(ONLINE_MAPLIBRE_API_URL + '/') &&
   value.includes('{z}') &&
   value.includes('{x}') &&
   value.includes('{y}');

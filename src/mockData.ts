@@ -149,6 +149,14 @@ export const fetchIncomingIncident = async (): Promise<Incident> => {
           report?.location ||
           report?.coordinates ||
           report?.description);
+      console.info('[IncomingReport] poll response', {
+        status: response.status,
+        reportCount: Array.isArray(reportDetails) ? reportDetails.length : Number(Boolean(reportDetails)),
+        hasAssignedReport: Boolean(hasValidReport),
+        reportId: report?.id ?? null,
+        reportUnitIds: report?.responder_unit_id ?? null,
+        isAccepted: response.data.is_accepted,
+      });
 
       if (!hasValidReport) {
         return {
@@ -199,6 +207,7 @@ export const fetchIncomingIncident = async (): Promise<Incident> => {
     }
 
     // Return default incident if no user data
+    console.warn('[IncomingReport] poll skipped: no stored user');
     return {
       id: 'Unknown',
       type: 'Unknown',

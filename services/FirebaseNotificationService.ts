@@ -9,6 +9,7 @@ import {
   onTokenRefresh,
   registerDeviceForRemoteMessages,
   requestPermission as requestFirebasePermission,
+  setBackgroundMessageHandler,
 } from '@react-native-firebase/messaging';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
@@ -61,7 +62,7 @@ class FirebaseNotificationService {
     this.cleanupListeners();
 
     this.foregroundListenerUnsubscribe = onMessage(this.messagingInstance(), async (remoteMessage) => {
-      await this.presentForegroundNotification(remoteMessage);
+      await this.presentNotification(remoteMessage);
       await callbacks.onForegroundMessage?.(remoteMessage);
     });
 
@@ -230,7 +231,7 @@ class FirebaseNotificationService {
     return DEFAULT_NOTIFICATION_CHANNEL_ID;
   }
 
-  private async presentForegroundNotification(
+  async presentNotification(
     remoteMessage: FirebaseMessagingTypes.RemoteMessage
   ): Promise<void> {
     const rawTitle = remoteMessage.notification?.title ?? remoteMessage.data?.notification_name;
@@ -262,4 +263,10 @@ class FirebaseNotificationService {
   }
 }
 
-export default new FirebaseNotificationService();
+const firebaseNotificationService = new FirebaseNotificationService();
+
+setBackgroundMessageHandler(getMessaging(), async (remoteMessage) => {
+  await firebaseNotificationService.presentNotification(remoteMessage);
+});
+
+export default firebaseNotificationService;

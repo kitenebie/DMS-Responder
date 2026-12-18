@@ -1,0 +1,6 @@
+nodeLinker: hoisted
+allowBuilds:
+  '@firebase/util': false
+  fsevents: false
+  protobufjs: false
+  unrs-resolver: true

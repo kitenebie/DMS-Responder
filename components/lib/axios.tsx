@@ -2,9 +2,11 @@ import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getApiBaseUrl, ip } from './domain';
 import { ReportForm } from '@/types';
+import { logApiError, logApiResponse } from '../../lib/apiLogging';
 
 const api = axios.create({
   baseURL: ip,
+  withCredentials: true,
   timeout: 10000,
   headers: {
     'Content-Type': 'application/json; charset=utf-8',
@@ -17,6 +19,9 @@ const api = axios.create({
 api.interceptors.request.use(
   async (config) => {
     config.baseURL = await getApiBaseUrl();
+    if (config.url?.startsWith('/responder/report/')) {
+      console.info(`[API] ${config.method?.toUpperCase()} ${config.baseURL}${config.url}`);
+    }
     try {
       const userData = await AsyncStorage.getItem('user');
       if (userData) {
@@ -38,8 +43,12 @@ api.interceptors.request.use(
 
 // Response interceptor to handle 401 errors
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    logApiResponse(response);
+    return response;
+  },
   (error) => {
+    logApiError(error);
     // Don't automatically clear data on 401, let the component handle it
     return Promise.reject(error);
   }

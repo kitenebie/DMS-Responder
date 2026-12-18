@@ -288,6 +288,12 @@ const AppContent = () => {
       const incident = await fetchIncomingIncident();
       const incidentIdNum = Number(incident?.id ?? 0);
       const hasValidIncident = Number.isFinite(incidentIdNum) && incidentIdNum > 0;
+      console.info('[IncomingReport] display check', {
+        reportId: incident?.id ?? null,
+        hasValidIncident,
+        isAccepted: incident?.isAccepted,
+        dismissedReportId: dismissedIncomingIncidentIdRef.current,
+      });
 
       if (!hasValidIncident) {
         dismissedIncomingIncidentIdRef.current = null;
@@ -308,9 +314,11 @@ const AppContent = () => {
           currentStatus: 'Active',
         }));
       } else {
+        const showIncomingModal = dismissedIncomingIncidentIdRef.current !== incident.id;
+        console.info('[IncomingReport] modal visibility', { reportId: incident.id, visible: showIncomingModal });
         setState((prev) => ({
           ...prev,
-          showIncomingModal: dismissedIncomingIncidentIdRef.current !== incident.id,
+          showIncomingModal,
         }));
       }
     } catch (error) {
@@ -461,10 +469,25 @@ const AppContent = () => {
       const timeoutId = setTimeout(() => {
         isSending = false;
       }, 12000);
-      void Promise.allSettled([api.post('/responder/location', payload)]).finally(() => {
-        clearTimeout(timeoutId);
-        isSending = false;
-      });
+      console.info('[LocationSave] Sending responder location to database API', payload);
+      void api.post('/responder/location', payload)
+        .then((response) => {
+          console.info('[LocationSave] Save API response', {
+            status: response.status,
+            data: response.data,
+          });
+        })
+        .catch((error: any) => {
+          console.error('[LocationSave] Failed to save responder location', {
+            status: error.response?.status,
+            data: error.response?.data,
+            message: error.message,
+          });
+        })
+        .finally(() => {
+          clearTimeout(timeoutId);
+          isSending = false;
+        });
     }, 3000);
 
     return () => {
@@ -520,24 +543,42 @@ const AppContent = () => {
     const attemptAutoLogin = async () => {
       try {
         const credentials = await getCredentials();
-        if (credentials && credentials.email && credentials.password) {
-          console.log('Auto-login with stored credentials');
-          const userData = credentials?.email && credentials?.password
-            ? await login(credentials.email, credentials.password, true)
-            : await refreshLogin();
-          await AsyncStorage.removeItem('credentials');
-          setUserName(resolveUserName(userData));
-          setCurrentUserId(Number(userData?.user?.id ?? userData?.id ?? 0) || null);
-          // Check for saved marker before navigating
-          const savedMarker = await AsyncStorage.getItem(ASYNC_STORAGE_MARKER_KEY);
-          setSelectedMarkerKey(savedMarker);
-          setIsLoggedIn(true);
-          if (!savedMarker) {
-            // Will navigate to MarkerSelect after nav ready
-          }
+        const userData = credentials?.email && credentials?.password
+          ? await login(credentials.email, credentials.password, true)
+          : await refreshLogin();
+        await AsyncStorage.removeItem('credentials');
+        setUserName(resolveUserName(userData));
+        setCurrentUserId(Number(userData?.user?.id ?? userData?.id ?? 0) || null);
+        // Check for saved marker before navigating
+        const savedMarker = await AsyncStorage.getItem(ASYNC_STORAGE_MARKER_KEY);
+        setSelectedMarkerKey(savedMarker);
+        setIsLoggedIn(true);
+        if (!savedMarker) {
+          // Will navigate to MarkerSelect after nav ready
         }
       } catch (error) {
-        console.log('Auto-login failed:', error);
+        const status = (error as any)?.response?.status;
+        if (status === 401 || status === 403) {
+          await AsyncStorage.removeItem('credentials');
+          console.warn('[Auth] Saved login is no longer valid. Sign in again.');
+        } else {
+          console.log('Auto-login failed:', error);
+        }
+        if ((error as any)?.response?.status >= 500) {
+          try {
+            const [storedUserEntry, refreshTokenEntry] = await AsyncStorage.multiGet(['user', 'refresh_token']);
+            const storedUser = storedUserEntry[1] ? JSON.parse(storedUserEntry[1]) : null;
+            if (storedUser?.user && refreshTokenEntry[1]) {
+              setUserName(resolveUserName(storedUser));
+              setCurrentUserId(Number(storedUser.user.id ?? storedUser.id ?? 0) || null);
+              setSelectedMarkerKey(await AsyncStorage.getItem(ASYNC_STORAGE_MARKER_KEY));
+              setIsLoggedIn(true);
+              console.warn('[Auth] Restored cached session after refresh server error.');
+            }
+          } catch (restoreError) {
+            console.warn('[Auth] Could not restore cached session:', restoreError);
+          }
+        }
       } finally {
         setIsAutoLoggingIn(false);
       }

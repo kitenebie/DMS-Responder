@@ -191,7 +191,8 @@ export const refreshLogin = async () => {
   } catch (error: any) {
     console.log('Refresh login failed:', error);
     if (error.response?.status === 401 || error.response?.status === 403) {
-      await AsyncStorage.removeItem('refresh_token');
+      cachedUser = null;
+      await AsyncStorage.multiRemove(['user', 'refresh_token']);
     }
     throw error;
   }

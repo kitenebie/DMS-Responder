@@ -2,7 +2,7 @@
 import { api } from 'components/lib/axios';
 import { getStoredUser } from 'components/lib/auth';
 import { MapMarker, MapShape, MapShapeType } from 'react-native-leaflet-view';
-import { OSRM_BASE_URL } from '../../src/config/route';
+import { getOsrmBaseUrl } from '../../src/config/route';
 
 export interface GeofenceData {
   IrosinBoundery: [number, number][];
@@ -422,14 +422,15 @@ class MapService {
       throw new Error('Invalid coordinates provided');
     }
 
-    const cacheKey = `route-${from.latitude.toFixed(6)}-${from.longitude.toFixed(6)}-${to.lat.toFixed(6)}-${to.lng.toFixed(6)}`;
+    const osrmBase = getOsrmBaseUrl();
+    const cacheKey = `route-${osrmBase}-${from.latitude.toFixed(6)}-${from.longitude.toFixed(6)}-${to.lat.toFixed(6)}-${to.lng.toFixed(6)}`;
     const cached = this.getFromCache<MapShape>(cacheKey);
     if (cached) return cached;
 
     return this.retryWithBackoff(
       async () => {
         try {
-          const url = `${OSRM_BASE_URL}/driving/${from.longitude},${from.latitude};${to.lng},${to.lat}?overview=full&geometries=geojson`;
+          const url = `${osrmBase}/driving/${from.longitude},${from.latitude};${to.lng},${to.lat}?overview=full&geometries=geojson`;
 
           const response = await fetch(url, {
             method: 'GET',
