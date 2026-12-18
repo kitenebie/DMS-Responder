@@ -51,9 +51,7 @@ class LocationOverlayService : Service() {
   @Volatile private var serverWriteBlocked = false
 
   // Continuously updated by requestLocationUpdates
-  @Volatile private var cachedLat: Double = 0.0
-  @Volatile private var cachedLng: Double = 0.0
-  @Volatile private var hasGpsFix: Boolean = false
+  @Volatile private var cachedLocation: Location? = null
 
   // HandlerThread: dedicated background thread that survives everything
   private var workerThread: HandlerThread? = null
@@ -252,25 +250,14 @@ class LocationOverlayService : Service() {
   // ==========================================================
 
   private fun doTick() {
-    if (!hasGpsFix) {
-      // Try to seed from getLastKnownLocation
-      val seed = getLatestLocation()
-      if (seed != null) {
-        cachedLat = seed.latitude
-        cachedLng = seed.longitude
-        hasGpsFix = true
-      }
-    }
-
-    if (!hasGpsFix) {
+    val location = cachedLocation ?: getLatestLocation()?.also { cachedLocation = it }
+    if (location == null) {
       if (tickCount % 5 == 1L) {
         android.util.Log.w("LocationOverlayService", "[TICK #$tickCount] No location. perm=${hasLocationPermission()}")
       }
       return
     }
 
-    val lat = cachedLat
-    val lng = cachedLng
 
     val now = System.currentTimeMillis()
 
@@ -287,7 +274,7 @@ class LocationOverlayService : Service() {
       lastMySqlSendTimeMs = now
       pool.execute {
         try {
-          writeToServer(lat, lng)
+          writeToServer(location)
         } catch (t: Throwable) {
           android.util.Log.e("LocationOverlayService", "[Server] Network thread error: ${t.message}")
         } finally {
@@ -303,7 +290,7 @@ class LocationOverlayService : Service() {
 
 
   // ==========================================================
-  // GPS UPDATES — keeps cachedLat/Lng always fresh
+  // GPS UPDATES — updates the cached location fix
   // ==========================================================
 
   private var gpsListener: android.location.LocationListener? = null
@@ -319,9 +306,7 @@ class LocationOverlayService : Service() {
 
     gpsListener = object : android.location.LocationListener {
       override fun onLocationChanged(location: Location) {
-        cachedLat = location.latitude
-        cachedLng = location.longitude
-        hasGpsFix = true
+        cachedLocation = Location(location)
       }
       override fun onProviderEnabled(provider: String) {}
       override fun onProviderDisabled(provider: String) {}
@@ -368,14 +353,21 @@ class LocationOverlayService : Service() {
   // SERVER WRITE
   // ==========================================================
 
-  private fun writeToServer(lat: Double, lng: Double) {
+  private fun writeToServer(location: Location) {
     val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val baseUrl = (prefs.getString(PREF_BASE_URL, "") ?: "").trim().trimEnd('/')
     val token = (prefs.getString(PREF_TOKEN, "") ?: "").trim()
     if (baseUrl.isBlank()) return
 
     val endpoint = "$baseUrl/responder/location"
-    val payload = """{"lat":$lat,"lng":$lng}"""
+    val payload = JSONObject().apply {
+      put("lat", location.latitude)
+      put("lng", location.longitude)
+      if (location.hasAccuracy() && location.accuracy in 0f..100_000f) {
+        put("accuracy_m", location.accuracy.toDouble())
+      }
+      if (location.time > 0L) put("captured_at_ms", location.time)
+    }.toString()
     var conn: HttpURLConnection? = null
     try {
       conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {

@@ -34,7 +34,7 @@ import { Icon } from './components/Icon';
 import { navigationRef, navigate } from './components/lib/NavigationService';
 import { getCredentials, login, logout, refreshLogin } from './components/lib/auth';
 import { api, stopLocationUpdates } from './components/lib/axios';
-import { locationService } from './components/services/locationService';
+import { locationService, type LocationCoords } from './components/services/locationService';
 import {
   MarkerSelectScreen,
   ASYNC_STORAGE_MARKER_KEY,
@@ -430,21 +430,14 @@ const AppContent = () => {
     let intervalId: ReturnType<typeof setInterval> | null = null;
     let isSending = false;
 
-    // Keep a cached location that the watcher updates continuously
-    let cachedLat = 0;
-    let cachedLng = 0;
-    let cachedHeading: number | null = null;
-    let hasLocation = false;
+    // Cache coordinates and metadata from the same location fix.
+    let cachedLocation: LocationCoords | undefined;
 
-    // Start watching — this updates cachedLat/Lng every ~1s from GPS hardware
     let watchSub: { remove: () => void } | null = null;
     locationService
       .watchPosition(
         (loc) => {
-          cachedLat = loc.latitude;
-          cachedLng = loc.longitude;
-          cachedHeading = loc.heading ?? null;
-          hasLocation = true;
+          cachedLocation = loc;
           if (isMounted) {
             setIsLocationSynced(true);
           }
@@ -457,14 +450,21 @@ const AppContent = () => {
       });
 
     intervalId = setInterval(() => {
-      if (!isMounted || !hasLocation || !currentUserId || isSending) return;
+      if (!isMounted || !cachedLocation || !currentUserId || isSending) return;
       isSending = true;
-      const payload: { lat: number; lng: number; degree?: number } = {
-        lat: cachedLat,
-        lng: cachedLng,
+      const { latitude, longitude, heading, accuracy, capturedAtMs } = cachedLocation;
+      const payload: { lat: number; lng: number; degree?: number; accuracy_m?: number; captured_at_ms?: number } = {
+        lat: latitude,
+        lng: longitude,
       };
-      if (typeof cachedHeading === 'number' && Number.isFinite(cachedHeading)) {
-        payload.degree = cachedHeading;
+      if (typeof heading === 'number' && Number.isFinite(heading)) {
+        payload.degree = heading;
+      }
+      if (typeof accuracy === 'number' && accuracy >= 0 && accuracy <= 100_000) {
+        payload.accuracy_m = accuracy;
+      }
+      if (typeof capturedAtMs === 'number' && Number.isSafeInteger(capturedAtMs) && capturedAtMs > 0) {
+        payload.captured_at_ms = capturedAtMs;
       }
       const timeoutId = setTimeout(() => {
         isSending = false;

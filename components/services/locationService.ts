@@ -7,6 +7,8 @@ export interface LocationCoords {
   latitude: number;
   longitude: number;
   heading?: number;
+  accuracy?: number;
+  capturedAtMs?: number;
 }
 
 interface LocationState {
@@ -254,7 +256,13 @@ class LocationService {
             permissionStatus: this.locationState.permissionStatus,
           };
 
-          callback({ latitude, longitude, heading: heading !== null && heading !== undefined ? heading : undefined });
+          callback({
+            latitude,
+            longitude,
+            heading: heading ?? undefined,
+            accuracy: accuracy ?? undefined,
+            capturedAtMs: location.timestamp,
+          });
         }
       );
 
