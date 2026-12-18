@@ -229,9 +229,15 @@ class LocationService {
       // Stop any existing watch
       await this.stopWatching();
 
+      // Expo's balanced request can fail on offline Android devices with GPS only.
+      const providers = Platform.OS === 'android'
+        ? await Location.getProviderStatusAsync().catch(() => null)
+        : null;
+      const gpsOnly = providers?.gpsAvailable === true && providers.networkAvailable === false;
       const subscription = await Location.watchPositionAsync(
         {
-          accuracy: Location.Accuracy.Balanced,
+          accuracy: gpsOnly ? Location.Accuracy.High : Location.Accuracy.Balanced,
+          mayShowUserSettingsDialog: !gpsOnly,
           timeInterval: 3000,  // Update every 3 seconds
           distanceInterval: 5, // Or when moved 5 meters
         },
