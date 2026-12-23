@@ -24,7 +24,6 @@ export const logApiResponse = (response: AxiosResponse) => {
     method: response.config.method?.toUpperCase(),
     url: requestUrl(response.config),
     status: response.status,
-    data: redact(response.data),
   });
 };
 

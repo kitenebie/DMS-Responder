@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Modal, Image, TextInput, ActivityIndicator, Animated, Vibration } from 'react-native';
+import React, { useState, useEffect } from 'react';
+import { View, Text, TouchableOpacity, StyleSheet, Modal, Image, TextInput, ActivityIndicator, ScrollView, Vibration } from 'react-native';
 import { useAudioPlayer } from 'expo-audio';
 import { Incident } from '@/types';
 import { formatTime } from '@/utils';
@@ -29,20 +29,7 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
   const [error, setError] = useState('');
   const [showFullImage, setShowFullImage] = useState(false);
   const player = useAudioPlayer(require('../assets/alert.mp3'));
-  const pulseAnim = useRef(new Animated.Value(0)).current;
   const theme = getTheme(isDarkMode);
-
-  useEffect(() => {
-    if (!visible) return;
-    const pulse = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, { toValue: 1, duration: 600, useNativeDriver: true }),
-        Animated.timing(pulseAnim, { toValue: 0, duration: 600, useNativeDriver: true }),
-      ])
-    );
-    pulse.start();
-    return () => pulse.stop();
-  }, [visible]);
 
   useEffect(() => {
     if (visible) {
@@ -161,32 +148,25 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
     <>
     <Modal transparent visible={visible} animationType="fade" statusBarTranslucent>
       <View style={styles.overlay}>
-        <Animated.View
-          style={[
-            styles.modalWrapper,
-            { opacity: 1 },
-          ]}>
-          <Animated.View
-            style={[
-              styles.pulseRing,
-              {
-                transform: [{ scale: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [1, 1.045] }) }],
-                opacity: pulseAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.55] }),
-              },
-            ]}
-          />
-          <View style={[styles.modal, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <View style={[styles.modal, { backgroundColor: theme.surface }]}>
+          <View style={{ alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginTop: 16, backgroundColor: theme.textSecondary }} />
           {/* Header */}
           <View style={styles.header}>
             <View style={styles.headerIconContainer}>
               <Icon name={incident.icon || 'warning'} size={24} color="#fff" />
             </View>
-            <View>
-              <Text style={styles.headerTitle}>Incoming Incident Report</Text>
-              <Text style={styles.headerSubtitle}>Priority: {incident.priority}</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.headerTitle, { color: isDarkMode ? "#FF8383" : "#BD2020" }]}>{showDeclineOptions ? 'Decline assignment?' : 'New assignment'}</Text>
+              <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>#{incident.id} · {incident.priority} · {incident.timeReported ? formatTime(incident.timeReported) : 'N/A'}</Text>
             </View>
           </View>
 
+          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+            <Text style={{ fontSize: 24, fontWeight: '800', color: theme.text }}>{incident.type}</Text>
+            <View style={styles.infoCardHeader}>
+              <Icon name="location" size={18} color="#EF4444" />
+              <Text style={[styles.infoValue, { color: theme.text, flex: 1 }]}>{incident.location}</Text>
+            </View>
           {/* Report Attachment */}
           {incident.report_attachment && (
             <View style={[styles.infoCard, { backgroundColor: theme.surfaceAlt }]}>
@@ -205,37 +185,6 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
           )}
 
           {/* Content */}
-          <View style={styles.content}>
-            {/* Type and Time Grid */}
-            <View style={styles.gridRow}>
-              <View style={[styles.infoCard, styles.gridItem, { backgroundColor: theme.surfaceAlt }]}>
-                <View style={styles.infoCardHeader}>
-                  <Icon name="bolt" size={16} color="#FBBF24" />
-                  <Text style={[styles.infoLabel, { color: theme.textSecondary }]}>Type</Text>
-                </View>
-                <Text style={[styles.infoValueSmall, { color: theme.text }]}>{incident.type}</Text>
-              </View>
-
-              <View style={[styles.infoCard, styles.gridItem, { backgroundColor: theme.surfaceAlt }]}>
-                <View style={styles.infoCardHeader}>
-                  <Icon name="clock" size={16} color="#4ADE80" />
-                  <Text style={[styles.infoLabel, { color: theme.textSecondary }]}>Time</Text>
-                </View>
-                <Text style={[styles.infoValueSmall, { color: theme.text }]}>
-                  {incident.timeReported ? formatTime(incident.timeReported) : 'N/A'}
-                </Text>
-              </View>
-            </View>
-
-            {/* Location */}
-            <View style={[styles.infoCard, { backgroundColor: theme.surfaceAlt }]}>
-              <View style={styles.infoCardHeader}>
-                <Icon name="location" size={16} color="#F87171" />
-                <Text style={[styles.infoLabel, { color: theme.textSecondary }]}>Location</Text>
-              </View>
-              <Text style={[styles.infoValue, { color: theme.text }]}>{incident.location}</Text>
-            </View>
-
             {/* Description */}
             <View style={[styles.infoCard, { backgroundColor: theme.surfaceAlt }]}>
               <View style={styles.infoCardHeader}>
@@ -255,7 +204,7 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
             {/* Decline Reason Input */}
             {showDeclineOptions && (
               <View style={styles.declineContainer}>
-                <Text style={[styles.declineLabel, { color: theme.textSecondary }]}>Reason for declining:</Text>
+                <Text style={[styles.declineLabel, { color: theme.textSecondary }]}>Reason for declining</Text>
                 <TextInput
                   style={[styles.declineInput, { backgroundColor: theme.surfaceAlt, color: theme.text }]}
                   placeholder="Enter decline reason..."
@@ -268,17 +217,17 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
                 />
               </View>
             )}
-          </View>
+          </ScrollView>
 
           {/* Actions */}
-          <View style={styles.actions}>
+          <View style={[styles.actions, !showDeclineOptions && { flexDirection: 'column-reverse' }]}>
             {showDeclineOptions ? (
               <>
                 <TouchableOpacity
                   onPress={() => setShowDeclineOptions(false)}
                   style={[styles.cancelButton, { backgroundColor: theme.surfaceAlt }]}
                   disabled={isLoading}>
-                  <Text style={[styles.cancelButtonText, { color: theme.text }]}>Back</Text>
+                  <Text style={[styles.cancelButtonText, { color: theme.text }]}>Cancel</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={handleDecline}
@@ -297,19 +246,19 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
               <>
                 <TouchableOpacity
                   onPress={() => setShowDeclineOptions(true)}
-                  style={[styles.declineOptionButton, isLoading && styles.buttonDisabled]}
+                  style={[styles.declineOptionButton, { flex: 0, minHeight: 48, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.surface }, isLoading && styles.buttonDisabled]}
                   disabled={isLoading}>
-                  <Text style={styles.declineOptionButtonText}>Decline</Text>
+                  <Text style={[styles.declineOptionButtonText, { color: theme.text }]}>Decline</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={handleAccept}
-                  style={[styles.acceptButton, isLoading && styles.buttonDisabled]}
+                  style={[styles.acceptButton, { flex: 0, minHeight: 50, backgroundColor: theme.primary }, isLoading && styles.buttonDisabled]}
                   disabled={isLoading}>
                   {isLoading ? (
                     <ActivityIndicator size="small" color="#fff" />
                   ) : (
                     <>
-                      <Text style={styles.acceptButtonText}>Accept</Text>
+                      <Text style={styles.acceptButtonText}>Accept assignment</Text>
                     </>
                   )}
                 </TouchableOpacity>
@@ -317,7 +266,6 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
             )}
           </View>
           </View>
-        </Animated.View>
       </View>
     </Modal>
 
@@ -342,38 +290,19 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
-    justifyContent: 'center',
+    backgroundColor: 'rgba(0, 10, 24, 0.42)',
+    justifyContent: 'flex-end',
     alignItems: 'center',
-    padding: 20,
   },
   modal: {
-    backgroundColor: '#1E293B',
-    borderRadius: 16,
+    borderTopLeftRadius: 22,
+    borderTopRightRadius: 22,
+    maxHeight: '90%',
     width: '100%',
-    maxWidth: 400,
-    borderWidth: 1,
-    borderColor: '#334155',
+    maxWidth: 560,
     overflow: 'hidden',
   },
-  modalWrapper: {
-    width: '100%',
-    maxWidth: 400,
-    borderRadius: 16,
-  },
-  pulseRing: {
-    position: 'absolute',
-    top: -12,
-    left: -12,
-    right: -12,
-    bottom: -12,
-    borderRadius: 24,
-    borderWidth: 3,
-    borderColor: '#DC2626',
-    backgroundColor: 'rgba(220, 38, 38, 0.18)',
-  },
   header: {
-    backgroundColor: '#DC2626',
     paddingVertical: 16,
     paddingHorizontal: 24,
     flexDirection: 'row',
@@ -384,7 +313,7 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    backgroundColor: '#DC2626',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -399,21 +328,15 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   content: {
-    padding: 12,
-    gap: 6,
+    paddingHorizontal: 20,
+    paddingBottom: 16,
+    gap: 12,
   },
   infoCard: {
     backgroundColor: '#334155',
     borderRadius: 8,
     padding: 12,
     gap: 6,
-  },
-  gridRow: {
-    flexDirection: 'row',
-    gap: 4,
-  },
-  gridItem: {
-    flex: 1,
   },
   infoCardHeader: {
     flexDirection: 'row',
@@ -475,7 +398,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 12,
     paddingHorizontal: 24,
-    paddingBottom: 24,
+    paddingTop: 8,
+    paddingBottom: 28,
   },
   dismissButton: {
     flex: 1,

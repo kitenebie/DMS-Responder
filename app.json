@@ -2,7 +2,7 @@
   "expo": {
     "name": "responder",
     "slug": "responder",
-    "version": "4.0.0",
+    "version": "4.0.3",
     "newArchEnabled": true,
     "web": {
       "favicon": "./assets/favicon.png"
@@ -71,7 +71,8 @@
         "android.permission.ACCESS_FINE_LOCATION",
         "android.permission.ACCESS_BACKGROUND_LOCATION"
       ],
-      "package": "com.irosinmobile.responder"
+      "package": "com.irosinmobile.responder",
+      "versionCode": 4
     },
     "extra": {
       "googleMapsApiKey": "AIzaSyC0evbrXPY5X7up5PQLORq_vGKV3aYGbj8",

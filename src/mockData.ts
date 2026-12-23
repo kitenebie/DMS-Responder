@@ -137,7 +137,7 @@ export const fetchIncomingIncident = async (): Promise<Incident> => {
 
     if (parsedUser) {
       // Make API call and properly return the transformed data
-      const response = await api.get(`/responder/report/${parsedUser.user.unit_id}`);
+      const response = await api.get(`/responder/report/${parsedUser.user.unit_id ?? 0}`);
       const reportDetails = response.data.reportDetails;
 
       // FIX: get first item from array
@@ -149,7 +149,7 @@ export const fetchIncomingIncident = async (): Promise<Incident> => {
           report?.location ||
           report?.coordinates ||
           report?.description);
-      console.info('[IncomingReport] poll response', {
+      console.info('[IncomingReport] assignment response', {
         status: response.status,
         reportCount: Array.isArray(reportDetails) ? reportDetails.length : Number(Boolean(reportDetails)),
         hasAssignedReport: Boolean(hasValidReport),
@@ -207,7 +207,7 @@ export const fetchIncomingIncident = async (): Promise<Incident> => {
     }
 
     // Return default incident if no user data
-    console.warn('[IncomingReport] poll skipped: no stored user');
+    console.warn('[IncomingReport] refresh skipped: no stored user');
     return {
       id: 'Unknown',
       type: 'Unknown',
@@ -364,17 +364,6 @@ export const setResponderChatTyping = async (
   });
 };
 
-export const getResponderChatPeerTyping = async (
-  reportId: number,
-  peerId: number,
-): Promise<boolean> => {
-  const response = await api.get(`/responder/reports/${reportId}/typing/participant`, {
-    params: { peer_id: peerId },
-  });
-
-  return response.data?.peer_typing === true;
-};
-
 export const addChatMessage = async (
   reportId: number,
   message: {
@@ -486,15 +475,17 @@ export const DEFAULT_CONFIG: AppConfig = {
 
 export const THEMES: Record<string, Theme> = {
   dark: {
-    background: '#061326',
-    surface: '#0A1B33',
-    surfaceAlt: '#12315A',
+    primary: '#E85C00',
+    background: '#071426',
+    surface: '#10223A',
+    surfaceAlt: '#192F4B',
     text: '#F8FAFC',
-    textSecondary: '#91A9CC',
-    border: '#174B86',
-    mapBg: 'linear-gradient(135deg, #061326 0%, #0A1B33 50%, #12315A 100%)',
+    textSecondary: '#B6C8E0',
+    border: '#294461',
+    mapBg: 'linear-gradient(135deg, #071426 0%, #10223A 50%, #192F4B 100%)',
   },
   light: {
+    primary: '#0755DD',
     background: '#F8FAFC',
     surface: '#FFFFFF',
     surfaceAlt: '#E2E8F0',

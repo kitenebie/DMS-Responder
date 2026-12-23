@@ -76,6 +76,9 @@ class OverlayLocationModule(
     try {
       val intent = Intent(reactContext, LocationOverlayService::class.java).apply {
         action = LocationOverlayService.ACTION_START
+        for (key in listOf("responder_id", "unit_id")) {
+          putExtra(key, options?.getDouble(key)?.toLong() ?: 0L)
+        }
         if (options?.hasKey("baseUrl") == true && !options.isNull("baseUrl")) {
           putExtra(LocationOverlayService.EXTRA_BASE_URL, options.getString("baseUrl"))
         }

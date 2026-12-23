@@ -18,6 +18,8 @@ export interface RouteStep {
 type RouteProvider = 'openrouteservice' | 'osrm';
 
 interface RouteState {
+  distanceM?: number;
+  durationS?: number;
   routeGeometry: RouteGeometry | null;
   routeSteps: RouteStep[];
   routeProvider: RouteProvider | null;
@@ -35,6 +37,8 @@ interface RouteState {
 }
 
 interface CachedRoute {
+  distanceM?: number;
+  durationS?: number;
   geometry: RouteGeometry;
   steps: RouteStep[];
   provider: RouteProvider;
@@ -141,6 +145,8 @@ const requestOsrmRoute = async (
         type: step.maneuver?.type,
       })) ?? [],
     provider: 'osrm',
+    distanceM: route.distance,
+    durationS: route.duration,
     expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
   };
 };
@@ -170,19 +176,24 @@ const requestOpenRouteService = async (
   }
 
   const feature = data?.features?.[0];
-  const coordinates = feature?.geometry?.coordinates ?? decodePolyline(data?.routes?.[0]?.geometry);
+  const route = data?.routes?.[0];
+  const geometry = feature?.geometry ?? route?.geometry;
+  const coordinates = geometry?.coordinates ?? decodePolyline(geometry);
   if (!Array.isArray(coordinates) || coordinates.length < 2) {
+    if (profile === 'driving') return requestOsrmRoute(params, profile);
     throw new Error('OpenRouteService returned an invalid route.');
   }
 
   const rawSteps =
-    feature?.properties?.segments?.flatMap((segment: any) => segment?.steps ?? []) ?? [];
+    (feature?.properties ?? route)?.segments?.flatMap((segment: any) => segment?.steps ?? []) ?? [];
   return {
     geometry: { type: 'LineString', coordinates },
     steps: rawSteps
       .map((step: any) => toRouteStep(step, coordinates))
       .filter(Boolean) as RouteStep[],
     provider: 'openrouteservice',
+    distanceM: (feature?.properties ?? route)?.summary?.distance,
+    durationS: (feature?.properties ?? route)?.summary?.duration,
     expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
   };
 };
@@ -206,6 +217,8 @@ export const useRouteStore = create<RouteState>((set, get) => ({
     const cached = routeCache.get(key);
     if (cached && cached.expiresAt > Date.now()) {
       set({
+        distanceM: cached.distanceM,
+        durationS: cached.durationS,
         routeGeometry: cached.geometry,
         routeSteps: cached.steps,
         routeProvider: cached.provider,
@@ -234,12 +247,13 @@ export const useRouteStore = create<RouteState>((set, get) => ({
       }
       if (activeRouteKey !== key) return;
       set({
+        distanceM: route.distanceM,
+        durationS: route.durationS,
         routeGeometry: route.geometry,
         routeSteps: route.steps,
         routeProvider: route.provider,
         isRouteLoading: false,
-        error:
-          useOrs && route.provider === 'osrm' ? 'OpenRouteService limit reached. Using OSRM route.' : null,
+        error: null,
       });
     } catch (error) {
       if (activeRouteKey === key) {
@@ -253,6 +267,8 @@ export const useRouteStore = create<RouteState>((set, get) => ({
   clearRoute: () => {
     activeRouteKey = null;
     set({
+      distanceM: undefined,
+      durationS: undefined,
       routeGeometry: null,
       routeSteps: [],
       routeProvider: null,

@@ -27,14 +27,14 @@ export const createOpenFreeMapLightStyle = (tileTemplate: string) => ({
     {
       id: 'light-background',
       type: 'background',
-      paint: { 'background-color': '#F8FAFC' },
+      paint: { 'background-color': '#F5F2EC' },
     },
     {
       id: 'light-park',
       type: 'fill',
       source: 'openmaptiles',
       'source-layer': 'park',
-      paint: { 'fill-color': '#E3F2E6' },
+      paint: { 'fill-color': '#D5EECF' },
     },
     {
       id: 'light-landcover-wood',
@@ -54,7 +54,7 @@ export const createOpenFreeMapLightStyle = (tileTemplate: string) => ({
       source: 'openmaptiles',
       'source-layer': 'water',
       filter: ['!=', ['get', 'brunnel'], 'tunnel'],
-      paint: { 'fill-color': '#D6EAF8' },
+      paint: { 'fill-color': '#B8E5FF' },
     },
     {
       id: 'light-waterway',
@@ -70,8 +70,8 @@ export const createOpenFreeMapLightStyle = (tileTemplate: string) => ({
       'source-layer': 'building',
       minzoom: 12,
       paint: {
-        'fill-color': '#E8EEF5',
-        'fill-outline-color': '#D4E0EC',
+        'fill-color': '#EDE7DF',
+        'fill-outline-color': '#E1DCD4',
       },
     },
     {
@@ -96,7 +96,7 @@ export const createOpenFreeMapLightStyle = (tileTemplate: string) => ({
       filter: ['match', ['get', 'class'], ['minor', 'service', 'track'], true, false],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': '#F8FAFC',
+        'line-color': '#FFFFFF',
         'line-width': ['interpolate', ['exponential', 1.45], ['zoom'], 12, 1, 20, 18],
       },
     },
@@ -134,7 +134,7 @@ export const createOpenFreeMapLightStyle = (tileTemplate: string) => ({
       ],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': '#F8FAFC',
+        'line-color': '#FFFFFF',
         'line-width': ['interpolate', ['exponential', 1.3], ['zoom'], 6, 0.5, 12, 3, 20, 20],
       },
     },
@@ -281,18 +281,18 @@ export const OPEN_FREE_MAP_LIGHT_STYLE = createOpenFreeMapLightStyle(
 );
 
 const DARK_LAYER_PAINT: Record<string, Record<string, string | number>> = {
-  'light-background': { 'background-color': '#061326' },
-  'light-park': { 'fill-color': '#0E3440' },
-  'light-landcover-wood': { 'fill-color': '#102F3A' },
-  'light-water': { 'fill-color': '#07182B' },
-  'light-waterway': { 'line-color': '#17496B' },
-  'light-buildings': { 'fill-color': '#102338', 'fill-outline-color': '#1C3550' },
+  'light-background': { 'background-color': '#09172B' },
+  'light-park': { 'fill-color': '#104238' },
+  'light-landcover-wood': { 'fill-color': '#10362F' },
+  'light-water': { 'fill-color': '#0B426C' },
+  'light-waterway': { 'line-color': '#176499' },
+  'light-buildings': { 'fill-color': '#162C45', 'fill-outline-color': '#203C57' },
   'light-road-path': { 'line-color': '#29425C' },
-  'light-road-minor': { 'line-color': '#223850' },
+  'light-road-minor': { 'line-color': '#304761' },
   'light-road-major-casing': { 'line-color': '#18314B' },
-  'light-road-major': { 'line-color': '#334F6E' },
+  'light-road-major': { 'line-color': '#496485' },
   'light-motorway-casing': { 'line-color': '#12253B' },
-  'light-motorway': { 'line-color': '#3B6389' },
+  'light-motorway': { 'line-color': '#547DA1' },
   'light-boundaries': { 'line-color': '#44607B', 'line-opacity': 0.7 },
   'light-road-name-major': { 'text-color': '#DDEBFA', 'text-halo-color': '#13273D' },
   'light-road-name-minor': { 'text-color': '#B5C9E0', 'text-halo-color': '#13273D' },

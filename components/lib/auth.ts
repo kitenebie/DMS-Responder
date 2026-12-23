@@ -4,6 +4,14 @@ import FirebaseNotificationService from '../../services/FirebaseNotificationServ
 
 let cachedUser: any = null;
 
+export async function syncResponderAccount(account: import('../../lib/responderRealtime').Account) {
+  const stored = await getStoredUser();
+  if (Number(stored?.user?.id) !== Number(account.id)) return;
+  if (stored.user.unit_id !== account.unit_id) delete stored.user.unit;
+  Object.assign(stored.user, account);
+  await AsyncStorage.setItem('user', JSON.stringify(stored));
+}
+
 export const getStoredUser = async () => {
   if (cachedUser) {
     return cachedUser;

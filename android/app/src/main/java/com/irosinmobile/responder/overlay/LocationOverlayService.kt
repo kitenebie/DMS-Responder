@@ -45,19 +45,15 @@ class LocationOverlayService : Service() {
   private var overlayLayoutParams: WindowManager.LayoutParams? = null
   private var foregroundStarted = false
   private var wakeLock: PowerManager.WakeLock? = null
-  private var lastMySqlSendTimeMs: Long = 0L
-  private var tickCount = 0L
+  private var lastFixSent: Location? = null
   private val serverWriteInFlight = AtomicBoolean(false)
   @Volatile private var serverWriteBlocked = false
-
-  // Continuously updated by requestLocationUpdates
-  @Volatile private var cachedLocation: Location? = null
 
   // HandlerThread: dedicated background thread that survives everything
   private var workerThread: HandlerThread? = null
   private var workerHandler: Handler? = null
 
-  // Network pool: fire-and-forget HTTP writes (never blocks the tick)
+  // Network pool: fire-and-forget HTTP writes (never blocks GPS callbacks)
   private var networkPool: ExecutorService? = null
 
   // Main handler for UI
@@ -80,8 +76,6 @@ class LocationOverlayService : Service() {
     private const val PREF_LAST_REPORT_ID = "last_report_id"
     private const val CHANNEL_ID = "overlay_location_channel"
     private const val NOTIFICATION_ID = 4051
-    private const val MYSQL_THROTTLE_MS = 15_000L
-    private const val TICK_INTERVAL_MS = 1_000L
     private const val WAKE_LOCK_TAG = "Responder:OverlayLocationServiceWakeLock"
 
     private val running = AtomicBoolean(false)
@@ -101,27 +95,6 @@ class LocationOverlayService : Service() {
   }
 
   // ==========================================================
-  // THE TICK RUNNABLE — posts itself forever via postDelayed
-  // Even if it throws, it ALWAYS reschedules itself.
-  // ==========================================================
-
-  private val tickRunnable = object : Runnable {
-    override fun run() {
-      try {
-        tickCount++
-        doTick()
-      } catch (t: Throwable) {
-        // Catch EVERYTHING — Throwable, not just Exception
-        android.util.Log.e("LocationOverlayService", "[TICK #$tickCount] CRASHED: ${t.message}", t)
-      } finally {
-        // ALWAYS reschedule — this is the key. No matter what happens above,
-        // we ALWAYS post the next tick. The loop can NEVER die.
-        workerHandler?.postDelayed(this, TICK_INTERVAL_MS)
-      }
-    }
-  }
-
-  // ==========================================================
   // LIFECYCLE
   // ==========================================================
 
@@ -137,6 +110,8 @@ class LocationOverlayService : Service() {
 
     // Create network pool
     networkPool = Executors.newFixedThreadPool(3)
+    connectivity.registerDefaultNetworkCallback(networkCallback)
+    workerHandler?.postDelayed(flushTimer, 30_000)
 
     android.util.Log.i("LocationOverlayService", "=== SERVICE CREATED === workerThread=${workerThread?.isAlive}")
   }
@@ -160,8 +135,9 @@ class LocationOverlayService : Service() {
     val token = prefs.getString(PREF_TOKEN, "").orEmpty()
     android.util.Log.i("LocationOverlayService", "[CONFIG] token=${if (token.isBlank()) "missing" else "present"} | perm=${hasLocationPermission()}")
 
-    if (token.isBlank() && intent == null) {
-      android.util.Log.e("LocationOverlayService", "No auth token after resurrection. Stopping.")
+    val baseUrl = prefs.getString(PREF_BASE_URL, "").orEmpty()
+    if (baseUrl.isBlank() || (token.isBlank() && sessionCookies(baseUrl).isNullOrBlank())) {
+      android.util.Log.e("LocationOverlayService", "No authenticated location session. Stopping.")
       stopSelf()
       return START_NOT_STICKY
     }
@@ -205,12 +181,7 @@ class LocationOverlayService : Service() {
     // Start requesting GPS updates so getLastKnownLocation always has fresh data
     startGpsUpdates()
 
-    // START THE TICK LOOP
-    // Remove any existing callbacks first (prevent duplicates)
-    workerHandler?.removeCallbacks(tickRunnable)
-    // Post the first tick immediately
-    workerHandler?.post(tickRunnable)
-    android.util.Log.i("LocationOverlayService", "[TICK] ✅ Tick loop posted. Will fire every ${TICK_INTERVAL_MS}ms FOREVER.")
+    workerHandler?.post { getLatestLocation()?.let { sendBackgroundFix(it) } }
 
     // Overlay
     when (intent?.action) {
@@ -226,7 +197,8 @@ class LocationOverlayService : Service() {
 
   override fun onDestroy() {
     android.util.Log.i("LocationOverlayService", "=== SERVICE DESTROYED ===")
-    workerHandler?.removeCallbacks(tickRunnable)
+    connectivity.unregisterNetworkCallback(networkCallback)
+    workerHandler?.removeCallbacks(flushTimer)
     stopGpsUpdates()
     workerThread?.quitSafely()
     workerThread = null; workerHandler = null
@@ -246,52 +218,82 @@ class LocationOverlayService : Service() {
   }
 
   // ==========================================================
-  // doTick() — the actual work done every 1 second
-  // ==========================================================
+  // Laravel responder login uses the same session cookie jar as React Native.
+  private fun sessionCookies(baseUrl: String) =
+    android.webkit.CookieManager.getInstance().getCookie("$baseUrl/responder/location")
 
-  private fun doTick() {
-    val location = cachedLocation ?: getLatestLocation()?.also { cachedLocation = it }
-    if (location == null) {
-      if (tickCount % 5 == 1L) {
-        android.util.Log.w("LocationOverlayService", "[TICK #$tickCount] No location. perm=${hasLocationPermission()}")
-      }
-      return
+  private data class Owner(val base: String, val user: Long, val unit: Long, val token: String) {
+    val scope get() = "$base/$user/$unit"
+    fun envelope() = JSONObject().put("responder_id", user).put("unit_id", unit)
+  }
+
+  private fun owner(): Owner? {
+    val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val base = prefs.getString(PREF_BASE_URL, "").orEmpty()
+    val user = prefs.getLong("responder_id", 0)
+    val unit = prefs.getLong("unit_id", 0)
+    if (base.isBlank() || user <= 0 || unit <= 0) return null
+    return Owner(base, user, unit, prefs.getString(PREF_TOKEN, "").orEmpty())
+  }
+
+  private val history by lazy { LocationHistory(applicationContext) }
+  private val flushing = AtomicBoolean()
+  private val flushTimer = object : Runnable {
+    override fun run() {
+      flush()
+      workerHandler?.postDelayed(this, 30_000)
     }
+  }
+  private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
+  private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+    override fun onAvailable(network: android.net.Network) {
+      workerHandler?.post { flush() }
+    }
+  }
 
-
-    val now = System.currentTimeMillis()
-
-    val pool = networkPool
-    // Server write — throttled and limited to one in-flight request.
-    if (
-      !serverWriteBlocked &&
-      !isAppInForeground() &&
-      now - lastMySqlSendTimeMs >= MYSQL_THROTTLE_MS &&
-      pool != null &&
-      !pool.isShutdown &&
-      serverWriteInFlight.compareAndSet(false, true)
-    ) {
-      lastMySqlSendTimeMs = now
-      pool.execute {
-        try {
-          writeToServer(location)
-        } catch (t: Throwable) {
-          android.util.Log.e("LocationOverlayService", "[Server] Network thread error: ${t.message}")
-        } finally {
-          serverWriteInFlight.set(false)
+  private fun flush() {
+    val account = owner() ?: return
+    val pool = networkPool ?: return
+    if (serverWriteBlocked || connectivity.activeNetwork == null || !flushing.compareAndSet(false, true)) return
+    pool.execute {
+      try {
+        while (account == owner() && !pool.isShutdown) {
+          val points = history.pending(account.scope)
+          if (points.length() == 0) break
+          val result = post(account, "batch", account.envelope().put("points", points))
+          if (result?.optInt("confirmed") != points.length()) break
+          history.confirm(account.scope, points)
+          if (points.length() < 120) break
         }
+      } catch (e: Exception) {
+        android.util.Log.w("LocationOverlayService", "History upload deferred", e)
+      } finally {
+        flushing.set(false)
       }
     }
   }
 
-  // ==========================================================
-  // LOCATION
-  // ==========================================================
-
-
-  // ==========================================================
-  // GPS UPDATES — updates the cached location fix
-  // ==========================================================
+  private fun sendBackgroundFix(location: Location) {
+    if (isAppInForeground() || serverWriteBlocked) return
+    val account = owner() ?: return
+    val ms = location.time
+    if (System.currentTimeMillis() - ms !in -5000L..15000L ||
+        ms / 5000 <= (lastFixSent?.time ?: 0L) / 5000) return
+    lastFixSent = location
+    val live = account.envelope().put("lat", location.latitude).put("lng", location.longitude).put("captured_at_ms", ms)
+    val pool = networkPool ?: return
+    if (connectivity.activeNetwork != null && serverWriteInFlight.compareAndSet(false, true)) {
+      pool.execute {
+        try { post(account, "live", live) }
+        finally { serverWriteInFlight.set(false) }
+      }
+    }
+    val point = JSONObject().put("lat", location.latitude).put("lng", location.longitude).put("captured_at_ms", ms)
+    if (location.hasAccuracy() && location.accuracy in 0f..100_000f) point.put("accuracy_m", location.accuracy.toDouble())
+    if (location.hasBearing()) point.put("degree", location.bearing.toDouble())
+    try { history.save(account.scope, point) }
+    catch (e: Exception) { android.util.Log.e("LocationOverlayService", "Cannot store GPS point", e) }
+  }
 
   private var gpsListener: android.location.LocationListener? = null
 
@@ -306,25 +308,24 @@ class LocationOverlayService : Service() {
 
     gpsListener = object : android.location.LocationListener {
       override fun onLocationChanged(location: Location) {
-        cachedLocation = Location(location)
+        sendBackgroundFix(Location(location))
       }
       override fun onProviderEnabled(provider: String) {}
       override fun onProviderDisabled(provider: String) {}
       @Deprecated("") override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
     }
 
-    // One fix per second is enough for live tracking and avoids a raw sensor
-    // callback flood from GPS route emulators.
+    // Include stationary fixes for the server’s 90-second presence window.
     if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
       try {
-        lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1_000L, 1f, gpsListener!!, handler.looper)
+        lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 5_000L, 0f, gpsListener!!, handler.looper)
         android.util.Log.i("LocationOverlayService", "[GPS] GPS provider registered")
       } catch (_: Throwable) {}
     }
 
     if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
       try {
-        lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1_000L, 1f, gpsListener!!, handler.looper)
+        lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5_000L, 0f, gpsListener!!, handler.looper)
         android.util.Log.i("LocationOverlayService", "[GPS] Network provider registered")
       } catch (_: Throwable) {}
     }
@@ -353,37 +354,33 @@ class LocationOverlayService : Service() {
   // SERVER WRITE
   // ==========================================================
 
-  private fun writeToServer(location: Location) {
-    val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val baseUrl = (prefs.getString(PREF_BASE_URL, "") ?: "").trim().trimEnd('/')
-    val token = (prefs.getString(PREF_TOKEN, "") ?: "").trim()
-    if (baseUrl.isBlank()) return
-
-    val endpoint = "$baseUrl/responder/location"
-    val payload = JSONObject().apply {
-      put("lat", location.latitude)
-      put("lng", location.longitude)
-      if (location.hasAccuracy() && location.accuracy in 0f..100_000f) {
-        put("accuracy_m", location.accuracy.toDouble())
-      }
-      if (location.time > 0L) put("captured_at_ms", location.time)
-    }.toString()
+  private fun post(account: Owner, path: String, body: JSONObject): JSONObject? {
+    val baseUrl = account.base
+    val token = account.token
+    val endpoint = "$baseUrl/responder/location/$path"
+    val cookie = if (token.isBlank()) sessionCookies(baseUrl) else null
+    if (token.isBlank() && cookie.isNullOrBlank()) return null
+    val payload = body.toString()
     var conn: HttpURLConnection? = null
     try {
       conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"; connectTimeout = 30_000; readTimeout = 30_000
+        requestMethod = "POST"; connectTimeout = 4000; readTimeout = if (path == "live") 4000 else 20000
         doOutput = true; setRequestProperty("Content-Type", "application/json"); setRequestProperty("Accept", "application/json")
+        instanceFollowRedirects = false
         if (token.isNotBlank()) setRequestProperty("Authorization", if (token.startsWith("Bearer ")) token else "Bearer $token")
+        else setRequestProperty("Cookie", cookie)
       }
       conn.outputStream.use { it.write(payload.toByteArray()) }
       val code = conn.responseCode
-      if (code == 401 || code == 403) serverWriteBlocked = true
+      if (code == 403 && account == owner()) serverWriteBlocked = true
+      if (code == 200) return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
       android.util.Log.d("LocationOverlayService", "[Server] HTTP $code")
     } catch (e: Throwable) {
       android.util.Log.e("LocationOverlayService", "[Server] ❌ ${e.message}")
     } finally {
       try { conn?.disconnect() } catch (_: Throwable) {}
     }
+    return null
   }
 
   // ==========================================================
@@ -393,6 +390,9 @@ class LocationOverlayService : Service() {
   private fun persistConfig(intent: Intent?) {
     if (intent == null) return
     val ed = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+    for (key in listOf("responder_id", "unit_id")) {
+      if (intent.hasExtra(key)) ed.putLong(key, intent.getLongExtra(key, 0L))
+    }
     if (intent.hasExtra(EXTRA_BASE_URL)) ed.putString(PREF_BASE_URL, intent.getStringExtra(EXTRA_BASE_URL)?.trim()?.trimEnd('/') ?: "")
     if (intent.hasExtra(EXTRA_TOKEN)) ed.putString(PREF_TOKEN, intent.getStringExtra(EXTRA_TOKEN)?.trim() ?: "")
     ed.apply()
@@ -451,7 +451,8 @@ class LocationOverlayService : Service() {
 
   private fun isAppInForeground(): Boolean = try {
     val pi = ActivityManager.RunningAppProcessInfo(); ActivityManager.getMyMemoryState(pi)
-    pi.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+    // The location service itself has IMPORTANCE_FOREGROUND_SERVICE even on the launcher.
+    pi.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
   } catch (_: Throwable) { false }
 
   private fun getOverlayVisiblePref(d: Boolean): Boolean { val p=getSharedPreferences(PREFS_NAME,Context.MODE_PRIVATE); return if(p.contains(PREF_OVERLAY_VISIBLE)) p.getBoolean(PREF_OVERLAY_VISIBLE,d) else d }

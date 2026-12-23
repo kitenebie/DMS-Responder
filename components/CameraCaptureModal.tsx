@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Modal, View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
+import { Image, Modal, View, Text, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Icon } from './Icon';
 import { getTheme } from '../src/utils';
@@ -17,11 +17,13 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   onCapture,
   isDarkMode,
 }) => {
+  const [preview, setPreview] = useState<string | null>(null);
   const cameraRef = useRef<any>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [isCapturing, setIsCapturing] = useState(false);
 
   useEffect(() => {
+    if (!visible) setPreview(null);
     if (visible && permission && !permission.granted) {
       requestPermission();
     }
@@ -36,7 +38,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
         skipProcessing: true,
       });
       if (photo?.uri) {
-        onCapture(photo.uri);
+        setPreview(photo.uri);
       }
     } catch (err) {
       console.warn('Failed to capture photo:', err);
@@ -48,9 +50,27 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   const theme = getTheme(isDarkMode);
 
   return (
-    <Modal visible={visible} transparent={false} animationType="slide">
+    <Modal visible={visible} transparent={false} animationType="slide" onRequestClose={onClose}>
       <View style={[styles.container, { backgroundColor: theme.background }]}>
-        {permission?.granted ? (
+        {preview ? (
+          <View style={{ flex: 1, paddingHorizontal: 18, paddingVertical: 46, gap: 18 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              <Text style={{ color: theme.text, fontSize: 23, fontWeight: '800' }}>Photo preview</Text>
+              <TouchableOpacity onPress={onClose} accessibilityLabel="Close preview" hitSlop={12}>
+                <Icon name="close" size={24} color={theme.text} />
+              </TouchableOpacity>
+            </View>
+            <Image source={{ uri: preview }} resizeMode="contain" style={{ flex: 1, borderRadius: 16 }} />
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              <TouchableOpacity onPress={() => setPreview(null)} style={{ flex: 1, padding: 16, borderRadius: 14, backgroundColor: theme.surfaceAlt }}>
+                <Text style={{ textAlign: 'center', fontWeight: '700', color: theme.text }}>Retake</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => onCapture(preview)} style={{ flex: 1, padding: 16, borderRadius: 14, backgroundColor: theme.primary }}>
+                <Text style={{ textAlign: 'center', fontWeight: '700', color: 'white' }}>Use photo</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : permission?.granted ? (
           <CameraView ref={cameraRef} style={styles.camera} facing="back">
             <View style={styles.topBar}>
               <TouchableOpacity onPress={onClose} style={[styles.iconButton, { backgroundColor: theme.surface }]}>
@@ -63,7 +83,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
                 disabled={isCapturing}
                 style={[
                   styles.shutter,
-                  { backgroundColor: isCapturing ? '#94A3B8' : '#3B82F6' },
+                  { backgroundColor: isCapturing ? '#94A3B8' : theme.primary },
                 ]}
               />
             </View>
@@ -75,7 +95,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
             </Text>
             <TouchableOpacity
               onPress={requestPermission}
-              style={[styles.permissionButton, { backgroundColor: '#3B82F6' }]}
+              style={[styles.permissionButton, { backgroundColor: theme.primary }]}
             >
               <Text style={styles.permissionButtonText}>Grant Permission</Text>
             </TouchableOpacity>
@@ -85,7 +105,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
           </View>
         ) : (
           <View style={styles.permissionContainer}>
-            <ActivityIndicator size="large" color="#3B82F6" />
+            <ActivityIndicator size="large" color={theme.primary} />
             <Text style={[styles.permissionText, { color: theme.textSecondary }]}>
               Checking camera permission...
             </Text>

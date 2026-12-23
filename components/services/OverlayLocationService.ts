@@ -7,6 +7,8 @@ type OverlayStatus = 'started' | 'permission_missing' | 'unavailable' | 'error';
 type OverlayStartPayload = {
   baseUrl: string;
   token: string;
+  responder_id: number;
+  unit_id: number;
 };
 
 
@@ -23,14 +25,14 @@ type OverlayNativeModule = {
 const overlayModule = NativeModules.OverlayLocationModule as OverlayNativeModule | undefined;
 const isAndroid = Platform.OS === 'android';
 
-const readOverlayConfig = async (): Promise<{ token: string }> => {
+const readOverlayConfig = async (): Promise<Omit<OverlayStartPayload, 'baseUrl'> | null> => {
   try {
     const storedUser = await AsyncStorage.getItem('user');
     // Also check the standalone 'token' key used by axios interceptor
     const standaloneToken = await AsyncStorage.getItem('token');
 
     if (!storedUser) {
-      return { token: '' };
+      return null;
     }
 
     const parsed = JSON.parse(storedUser);
@@ -42,10 +44,10 @@ const readOverlayConfig = async (): Promise<{ token: string }> => {
       parsed?.user?.access_token ??
       '';
 
-    return { token };
+    return { token, responder_id: Number(parsed.user?.id || 0), unit_id: Number(parsed.user?.unit_id || 0) };
   } catch (error) {
     console.warn('Unable to read overlay auth config:', error);
-    return { token: '' };
+    return null;
   }
 };
 
@@ -89,7 +91,7 @@ export const startOverlayLocationService = async (): Promise<OverlayStatus> => {
     }
 
     const config = await readOverlayConfig();
-    if (!config.token) {
+    if (!config) {
       return 'error';
     }
 
@@ -97,7 +99,7 @@ export const startOverlayLocationService = async (): Promise<OverlayStatus> => {
 
     await overlayModule!.startOverlay({
       baseUrl: await getApiBaseUrl(),
-      token: config.token,
+      ...config,
     });
     return 'started';
   } catch (error) {

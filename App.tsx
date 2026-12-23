@@ -4,38 +4,45 @@ import {
   View,
   Text,
   TouchableOpacity,
+  Switch,
   StatusBar,
   ScrollView,
   StyleSheet,
   ActivityIndicator,
   Modal,
   Alert,
-  Image,
   useWindowDimensions,
   Platform,
   AppState as RNAppState,
   Linking,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, DarkTheme, DefaultTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { ThemeProvider } from './components/ThemeContext';
+import { ThemeProvider, useTheme } from './components/ThemeContext';
 import { LoginForm } from './components/LoginForm';
 import { Map, type MapProvider } from './components/Map';
-import { FullscreenMapScreen } from './components/FullscreenMapScreen';
 import { IncomingModal } from './components/IncomingModal';
 import { IncidentDetails } from './components/IncidentDetails';
 import { StatusTracker } from './components/StatusTracker';
 import { ChatScreen } from './components/ChatScreen';
 import { HistoryScreen } from './components/HistoryScreen';
-import { ActionBar } from './components/ActionBar';
+import { useRouteStore } from './components/routeStore';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { QuickAccess } from './components/QuickAccess';
 import { Icon } from './components/Icon';
 import { navigationRef, navigate } from './components/lib/NavigationService';
 import { getCredentials, login, logout, refreshLogin } from './components/lib/auth';
-import { api, stopLocationUpdates } from './components/lib/axios';
+import { api } from './components/lib/axios';
+import { syncResponderAccount } from './components/lib/auth';
+import { startResponderRealtime } from './lib/responderRealtime';
+import { refreshBoundary } from './lib/boundary';
+import NetInfo from '@react-native-community/netinfo';
+import { motionStatus, type Motion } from './lib/motion';
+import { locationQueue } from './lib/locationQueue';
 import { locationService, type LocationCoords } from './components/services/locationService';
 import {
+  MARKER_OPTIONS,
   MarkerSelectScreen,
   ASYNC_STORAGE_MARKER_KEY,
   type MarkerKey,
@@ -49,14 +56,12 @@ import {
   updateReportStatus,
   fetchReportStatus,
   getCurrentStatus,
-  getResponderChatPeerTyping,
   setResponderChatTyping,
 } from './src/mockData';
 import { AppState as ResponderAppState, IncidentStatus, Incident, ChatMessage } from './src/types';
 import { RootStackParamList } from './src/navigation/types';
 import { getTheme } from './src/utils';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import Background from 'Background';
 import * as Location from 'expo-location';
 import {
   startOverlayLocationService,
@@ -86,16 +91,21 @@ const AppContent = () => {
   const insets = useSafeAreaInsets();
   const { height: screenHeight } = useWindowDimensions();
   const scrollViewRef = useRef<ScrollView>(null);
+  const detailsYRef = useRef(0);
   const statusTrackerYRef = useRef(0);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  const { theme: appearance, toggleTheme: handleToggleTheme } = useTheme();
+  const isDarkMode = appearance === 'dark';
   const theme = getTheme(isDarkMode);
   const [isAutoLoggingIn, setIsAutoLoggingIn] = useState(true);
   const [userName, setUserName] = useState(DEFAULT_CONFIG.responder_name);
+  const [unitId, setUnitId] = useState<number | null>(null);
   const [currentUserId, setCurrentUserId] = useState<number | null>(null);
   const [isNavigationReady, setIsNavigationReady] = useState(false);
   const [chatScreenMode, setChatScreenMode] = useState<'live' | 'history'>('live');
   const [historyChatMessages, setHistoryChatMessages] = useState<ChatMessage[]>([]);
+  const historyReportId = useRef<number | null>(null);
+  const [revision, setRevision] = useState(0);
   const [historyChatTitle, setHistoryChatTitle] = useState('Incident Chat');
   const [currentRoute, setCurrentRoute] = useState<string | undefined>('Home');
   const [selectedMarkerKey, setSelectedMarkerKey] = useState<string | null>(null);
@@ -126,29 +136,71 @@ const AppContent = () => {
   const activeChatTypingTarget: ResponderChatParticipant =
     state.activeChatTab === 'dispatcher' ? 'dispatcher' : 'citizen';
   const chatPeerIsTyping = chatPeerTypingByTab[activeChatTypingTarget];
+  const [seen, setSeen] = useState<Record<string, number>>({});
+  const chatKey = currentUserId && state.activeIncident?.id
+    ? 'responder.read.' + currentUserId + '.' + state.activeIncident.id : null;
+  const latest = { citizen: 0, dispatcher: 0 };
+  for (const message of state.chatMessages) {
+    if (message.isUser) continue;
+    const tab = message.peer_is_citizen || message.sender_id === state.activeIncident?.citizen_id
+      ? 'citizen' : 'dispatcher';
+    latest[tab] = Math.max(latest[tab], Number(message.id) || 0);
+  }
+  useEffect(() => {
+    let active = true;
+    setSeen({});
+    if (chatKey) void AsyncStorage.getItem(chatKey).then(value => {
+      if (active && value) setSeen(JSON.parse(value));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [chatKey]);
+  const visibleTab = currentRoute === 'Chat' && chatScreenMode === 'live' ? activeChatTypingTarget : null;
+  const visibleId = visibleTab ? latest[visibleTab] : 0;
+  useEffect(() => {
+    if (!chatKey || !visibleTab || !visibleId || visibleId <= (seen[visibleTab] ?? 0)) return;
+    const next = { ...seen, [visibleTab]: visibleId };
+    setSeen(next);
+    void AsyncStorage.setItem(chatKey, JSON.stringify(next)).catch(() => {});
+  }, [chatKey, visibleTab, visibleId, seen]);
+  const unreadTabs = {
+    citizen: latest.citizen > (seen.citizen ?? 0),
+    dispatcher: latest.dispatcher > (seen.dispatcher ?? 0),
+  };
   const chatButtonHasPeerTyping = chatPeerTypingByTab.citizen || chatPeerTypingByTab.dispatcher;
 
   const [incomingIncident, setIncomingIncident] = useState<Incident | null>(null);
-  const [isMapInteracting, setIsMapInteracting] = useState(false);
+  const [panel, setPanel] = useState<'More' | 'Map options' | 'Location history' | 'Confirm' | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [gpsRevision, setGpsRevision] = useState(0);
+  const historyOpen = useRef(false);
+  const [pending, setPending] = useState<number | null>(null);
+  const [lastBatch, setLastBatch] = useState<number | null>(null);
+  const [motion, setMotion] = useState<Motion>('Standby');
+  const [gpsReady, setGpsReady] = useState(false);
+  const distanceM = useRouteStore(s => s.distanceM);
+  const durationS = useRouteStore(s => s.durationS);
+  const routeProfile = useRouteStore(s => s.routeProfile);
+  const accent = theme.primary;
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [trackerCurrentStatus, setTrackerCurrentStatus] = useState<IncidentStatus>('Active');
   const [isLocationSynced, setIsLocationSynced] = useState(false);
 
-  // Graceful fallback: If location doesn't sync within 6 seconds, proceed anyway
   useEffect(() => {
-    if (isLoggedIn && !isLocationSynced) {
-      const timer = setTimeout(() => {
-        console.warn('[Location] Sync timeout reached. Proceeding to app.');
-        setIsLocationSynced(true);
-      }, 6000);
-      return () => clearTimeout(timer);
-    }
-  }, [isLoggedIn, isLocationSynced]);
+    historyOpen.current = panel === 'Location history';
+    if (panel !== 'Location history' || !currentUserId || !unitId) return;
+    let active = true;
+    AsyncStorage.getAllKeys().then(keys => {
+      if (active) setPending(keys.filter(key => key.startsWith('gps.' + currentUserId + '.' + unitId + '.')).length);
+    }).catch(() => { if (active) setPending(null); });
+    return () => { active = false; };
+  }, [panel, currentUserId, unitId, offline, gpsRevision]);
+
   const overlayPermissionPromptShownRef = useRef(false);
   const locationPermissionPromptShownRef = useRef(false);
   const stateRef = useRef(state);
   const chatScreenModeRef = useRef(chatScreenMode);
   const responderTypingSessionRef = useRef<ResponderChatTypingSession | null>(null);
+  const pendingIncident = useRef(false);
   const incidentFetchInFlightRef = useRef(false);
   const dismissedIncomingIncidentIdRef = useRef<string | null>(null);
   const refreshIncomingIncidentRef = useRef<() => Promise<void>>(async () => {});
@@ -282,7 +334,11 @@ const AppContent = () => {
   );
 
   const refreshIncomingIncident = useCallback(async () => {
-    if (!isLoggedIn || incidentFetchInFlightRef.current) return;
+    if (!isLoggedIn) return;
+    if (incidentFetchInFlightRef.current) {
+      pendingIncident.current = true;
+      return;
+    }
     incidentFetchInFlightRef.current = true;
     try {
       const incident = await fetchIncomingIncident();
@@ -297,12 +353,16 @@ const AppContent = () => {
 
       if (!hasValidIncident) {
         dismissedIncomingIncidentIdRef.current = null;
-        resetIncidentState();
+        if (stateRef.current.activeIncident || stateRef.current.showIncomingModal) resetIncidentState();
+        else setIncomingIncident(null);
         return;
       }
 
       if (dismissedIncomingIncidentIdRef.current !== incident.id) {
         dismissedIncomingIncidentIdRef.current = null;
+      }
+      if (stateRef.current.activeIncident && stateRef.current.activeIncident.id !== incident.id) {
+        resetIncidentState();
       }
       setIncomingIncident(incident);
 
@@ -322,10 +382,14 @@ const AppContent = () => {
         }));
       }
     } catch (error) {
-      // A failed poll is not evidence that the active report disappeared.
+      // Keep the last confirmed assignment on transient errors.
       console.warn('Unable to refresh incoming incident; keeping current state:', error);
     } finally {
       incidentFetchInFlightRef.current = false;
+      if (pendingIncident.current) {
+        pendingIncident.current = false;
+        void refreshIncomingIncidentRef.current();
+      }
     }
   }, [isLoggedIn, resetIncidentState]);
 
@@ -402,102 +466,58 @@ const AppContent = () => {
     openReportChatFromOverlayRef.current = openReportChatFromOverlay;
   }, [openReportChatFromOverlay]);
 
-  useEffect(() => {
-    if (!isNavigationReady) {
-      return;
-    }
-
-    const currentRoute = navigationRef.getCurrentRoute()?.name;
-    if (state.showChat && currentRoute !== 'Chat') {
-      navigate('Chat');
-      return;
-    }
-
-    if (state.showHistory && currentRoute !== 'History') {
-      navigate('History');
-    }
-  }, [isNavigationReady, state.showChat, state.showHistory]);
 
   useEffect(() => {
-    const shouldTrackLocation = isLoggedIn;
-
-    if (!shouldTrackLocation) {
-      stopLocationUpdates();
-      return;
-    }
-
-    let isMounted = true;
-    let intervalId: ReturnType<typeof setInterval> | null = null;
-    let isSending = false;
-
-    // Cache coordinates and metadata from the same location fix.
-    let cachedLocation: LocationCoords | undefined;
-
-    let watchSub: { remove: () => void } | null = null;
-    locationService
-      .watchPosition(
-        (loc) => {
-          cachedLocation = loc;
-          if (isMounted) {
-            setIsLocationSynced(true);
-          }
-        },
-        (err) => console.log('[Location] Watch error:', err)
-      )
-      .then((sub) => {
-        if (isMounted) watchSub = sub;
-        else sub?.remove();
+    setGpsReady(false);
+    setMotion('Standby');
+    setIsLocationSynced(false);
+    setLastBatch(null);
+    setPending(null);
+    if (!isLoggedIn || !currentUserId || !unitId) return;
+    let mounted = true;
+    let watch: { remove: () => void } | null = null;
+    const queue = locationQueue(AsyncStorage, (path, data) => api.post(path, data),
+      currentUserId, unitId, setIsLocationSynced, confirmed => {
+        if (confirmed) setLastBatch(Date.now());
+        if (historyOpen.current) setGpsRevision(n => n + 1);
       });
-
-    intervalId = setInterval(() => {
-      if (!isMounted || !cachedLocation || !currentUserId || isSending) return;
-      isSending = true;
-      const { latitude, longitude, heading, accuracy, capturedAtMs } = cachedLocation;
-      const payload: { lat: number; lng: number; degree?: number; accuracy_m?: number; captured_at_ms?: number } = {
-        lat: latitude,
-        lng: longitude,
-      };
-      if (typeof heading === 'number' && Number.isFinite(heading)) {
-        payload.degree = heading;
+    const unsubscribe = NetInfo.addEventListener(state => {
+      setOffline(state.isConnected === false || state.isInternetReachable === false);
+      queue.network(state.isConnected !== false);
+    });
+    void queue.flush();
+    const timer = setInterval(queue.flush, 30_000);
+    let previous: LocationCoords | undefined;
+    let stale: ReturnType<typeof setTimeout> | undefined;
+    void locationService.watchPosition(fix => {
+      if (!mounted) return;
+      const now = fix.capturedAtMs ?? Date.now();
+      const seconds = previous ? (now - (previous.capturedAtMs ?? now)) / 1000 : 0;
+      if (RNAppState.currentState === 'active') void queue.capture(fix);
+      if ((previous && seconds <= 0) || Date.now() - now >= 20000) return;
+      const meters = previous ? locationService.calculateDistance(previous, fix) : 0;
+      const uncertainty = Math.hypot(previous?.accuracy ?? 5, fix.accuracy ?? 5);
+      setMotion(motionStatus(fix.speed, meters, seconds, uncertainty));
+      previous = fix;
+      setGpsReady(true);
+      clearTimeout(stale);
+      stale = setTimeout(() => { previous = undefined; setGpsReady(false); }, 20000);
+    }, () => { if (mounted) { setGpsReady(false); setIsLocationSynced(false); } }).then(sub => {
+      if (!mounted) sub?.remove();
+      else {
+        watch = sub;
+        if (sub && Platform.OS === 'android') void startOverlayLocationService();
       }
-      if (typeof accuracy === 'number' && accuracy >= 0 && accuracy <= 100_000) {
-        payload.accuracy_m = accuracy;
-      }
-      if (typeof capturedAtMs === 'number' && Number.isSafeInteger(capturedAtMs) && capturedAtMs > 0) {
-        payload.captured_at_ms = capturedAtMs;
-      }
-      const timeoutId = setTimeout(() => {
-        isSending = false;
-      }, 12000);
-      console.info('[LocationSave] Sending responder location to database API', payload);
-      void api.post('/responder/location', payload)
-        .then((response) => {
-          console.info('[LocationSave] Save API response', {
-            status: response.status,
-            data: response.data,
-          });
-        })
-        .catch((error: any) => {
-          console.error('[LocationSave] Failed to save responder location', {
-            status: error.response?.status,
-            data: error.response?.data,
-            message: error.message,
-          });
-        })
-        .finally(() => {
-          clearTimeout(timeoutId);
-          isSending = false;
-        });
-    }, 3000);
-
+    });
     return () => {
-      isMounted = false;
-      watchSub?.remove();
-      if (intervalId) {
-        clearInterval(intervalId);
-      }
+      mounted = false;
+      watch?.remove();
+      clearTimeout(stale);
+      queue.stop();
+      unsubscribe();
+      clearInterval(timer);
     };
-  }, [isLoggedIn, currentUserId]);
+  }, [isLoggedIn, currentUserId, unitId]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') {
@@ -536,6 +556,13 @@ const AppContent = () => {
 
   useEffect(() => {
     setTrackerCurrentStatus('Active');
+    const id = state.activeIncident?.id;
+    if (!id) return;
+    let active = true;
+    void fetchChatMessages(id).then(messages => {
+      if (active) setState(prev => prev.activeIncident?.id === id ? { ...prev, chatMessages: messages } : prev);
+    }).catch(() => console.warn('Unable to load incident chat'));
+    return () => { active = false; };
   }, [state.activeIncident?.id]);
 
   // Auto-login on app start
@@ -549,6 +576,7 @@ const AppContent = () => {
         await AsyncStorage.removeItem('credentials');
         setUserName(resolveUserName(userData));
         setCurrentUserId(Number(userData?.user?.id ?? userData?.id ?? 0) || null);
+        setUnitId(Number(userData?.user?.unit_id ?? userData?.unit_id) || null);
         // Check for saved marker before navigating
         const savedMarker = await AsyncStorage.getItem(ASYNC_STORAGE_MARKER_KEY);
         setSelectedMarkerKey(savedMarker);
@@ -571,6 +599,7 @@ const AppContent = () => {
             if (storedUser?.user && refreshTokenEntry[1]) {
               setUserName(resolveUserName(storedUser));
               setCurrentUserId(Number(storedUser.user.id ?? storedUser.id ?? 0) || null);
+              setUnitId(Number(storedUser?.user?.unit_id ?? storedUser?.unit_id) || null);
               setSelectedMarkerKey(await AsyncStorage.getItem(ASYNC_STORAGE_MARKER_KEY));
               setIsLoggedIn(true);
               console.warn('[Auth] Restored cached session after refresh server error.');
@@ -588,12 +617,7 @@ const AppContent = () => {
   }, [resolveUserName]);
 
   useEffect(() => {
-    if (!isLoggedIn) return;
-    void refreshIncomingIncident();
-    const intervalId = setInterval(() => {
-      void refreshIncomingIncident();
-    }, 5000);
-    return () => clearInterval(intervalId);
+    if (isLoggedIn) void refreshIncomingIncident();
   }, [isLoggedIn, refreshIncomingIncident]);
 
   const handleAcceptIncident = useCallback(() => {
@@ -687,72 +711,14 @@ const AppContent = () => {
   );
 
   useEffect(() => {
-    if (chatScreenMode !== 'live') {
-      setChatPeerTypingByTab(EMPTY_CHAT_PEER_TYPING);
-      return;
-    }
-
-    const reportId = Number(state.activeIncident?.id);
-    const peers: Array<[ResponderChatParticipant, number | null]> = [
-      ['citizen', state.activeIncident?.citizen_id ?? state.activeIncident?.receiver_id ?? null],
-      ['dispatcher', state.activeIncident?.dispatcher_id ?? null],
-    ];
-    const validPeers = peers.filter(
-      (entry): entry is [ResponderChatParticipant, number] =>
-        typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] > 0
-    );
-
-    if (!Number.isFinite(reportId) || reportId <= 0 || validPeers.length === 0) {
-      setChatPeerTypingByTab(EMPTY_CHAT_PEER_TYPING);
-      return;
-    }
-
-    let disposed = false;
-    const refresh = async () => {
-      if (RNAppState.currentState !== 'active') return;
-
-      try {
-        const typingStates = await Promise.allSettled(
-          validPeers.map(([, peerId]) => getResponderChatPeerTyping(reportId, peerId))
-        );
-        if (disposed) return;
-
-        const nextTyping = { ...EMPTY_CHAT_PEER_TYPING };
-        typingStates.forEach((result, index) => {
-          if (result.status === 'fulfilled') {
-            nextTyping[validPeers[index][0]] = result.value;
-          }
-        });
-        setChatPeerTypingByTab(nextTyping);
-      } catch {
-        if (!disposed) setChatPeerTypingByTab(EMPTY_CHAT_PEER_TYPING);
-      }
-    };
-
-    const subscription = RNAppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') void refresh();
-      if (nextState !== 'active') setChatPeerTypingByTab(EMPTY_CHAT_PEER_TYPING);
-    });
-    void refresh();
-    const interval = setInterval(() => void refresh(), 2500);
-
-    return () => {
-      disposed = true;
-      clearInterval(interval);
-      subscription.remove();
-    };
-  }, [
-    chatScreenMode,
-    state.activeIncident?.citizen_id,
-    state.activeIncident?.dispatcher_id,
-    state.activeIncident?.id,
-    state.activeIncident?.receiver_id,
-  ]);
+    setChatPeerTypingByTab(EMPTY_CHAT_PEER_TYPING);
+  }, [state.activeIncident?.id, chatScreenMode]);
 
   useEffect(() => stopResponderChatTyping, [stopResponderChatTyping]);
   useEffect(() => stopResponderChatTyping, [state.activeIncident?.id, stopResponderChatTyping]);
 
   const handleToggleMapFullscreen = useCallback(() => {
+    scrollViewRef.current?.scrollTo({ y: 0, animated: false });
     setState((prev) => ({
       ...prev,
       isMapFullscreen: true,
@@ -816,6 +782,7 @@ const AppContent = () => {
   const handleOpenHistoryChat = useCallback(async (incidentId: string) => {
     try {
       const messages = await fetchChatMessages(incidentId);
+      historyReportId.current = Number(incidentId);
       setHistoryChatMessages(messages);
       setHistoryChatTitle(`Incident #${incidentId}`);
       setChatScreenMode('history');
@@ -830,13 +797,9 @@ const AppContent = () => {
     }
   }, []);
 
-  const handleToggleTheme = useCallback(() => {
-    setIsDarkMode((prev) => !prev);
-  }, []);
-
   const handleScrollToStatus = useCallback(() => {
     scrollViewRef.current?.scrollTo({
-      y: Math.max(statusTrackerYRef.current - 8, 0),
+      y: Math.max(detailsYRef.current + statusTrackerYRef.current - 8, 0),
       animated: true,
     });
   }, []);
@@ -846,6 +809,7 @@ const AppContent = () => {
       console.log('Login successful:', userData);
       setUserName(resolveUserName(userData));
       setCurrentUserId(Number(userData?.user?.id ?? userData?.id ?? 0) || null);
+      setUnitId(Number(userData?.user?.unit_id ?? userData?.unit_id) || null);
       const savedMarker = await AsyncStorage.getItem(ASYNC_STORAGE_MARKER_KEY);
       setSelectedMarkerKey(savedMarker);
       setIsLocationSynced(false);
@@ -859,9 +823,9 @@ const AppContent = () => {
   }, []);
 
   const confirmLogout = useCallback(async () => {
+    setPanel(null);
     setShowLogoutModal(false);
     await logout();
-    stopLocationUpdates();
     await stopOverlayLocationService();
     resetIncidentState();
     setState((prev) => ({
@@ -876,8 +840,66 @@ const AppContent = () => {
     setIsNavigationReady(false);
     setUserName(DEFAULT_CONFIG.responder_name);
     setCurrentUserId(null);
+    setUnitId(null);
     setIsLocationSynced(false);
   }, [resetIncidentState]);
+
+  useEffect(() => {
+    if (!isLoggedIn || !currentUserId) return;
+    let active = true;
+    let chatRequest = 0;
+    let assignmentTimer: ReturnType<typeof setTimeout> | undefined;
+    const typingTimers: Partial<Record<ResponderChatParticipant, ReturnType<typeof setTimeout>>> = {};
+    const refreshMessages = async (id?: number) => {
+      const history = chatScreenModeRef.current === 'history';
+      const reportId = history ? historyReportId.current : Number(stateRef.current.activeIncident?.id);
+      if (!reportId || (id && Number(id) !== reportId)) return;
+      const request = ++chatRequest;
+      try {
+        const messages = await fetchChatMessages(String(reportId));
+        if (!active || request !== chatRequest) return;
+        if (history && historyReportId.current === reportId) setHistoryChatMessages(messages);
+        else if (!history) setState(prev => Number(prev.activeIncident?.id) === reportId
+          ? { ...prev, chatMessages: messages } : prev);
+      } catch { console.warn('Unable to refresh responder chat'); }
+    };
+    const stop = startResponderRealtime(currentUserId, event => {
+      if (!active) return;
+      const incident = stateRef.current.activeIncident;
+      if (event.topic === 'disconnected') {
+        setChatPeerTypingByTab(EMPTY_CHAT_PEER_TYPING);
+      }
+      if (event.topic === 'typing' && incident && Number(event.reportId) === Number(incident.id)) {
+        const tab = event.senderId === Number(incident.dispatcher_id) ? 'dispatcher'
+          : event.senderId === Number(incident.citizen_id ?? incident.receiver_id) ? 'citizen' : null;
+        if (!tab) return;
+        clearTimeout(typingTimers[tab]);
+        const change = (typing: boolean) => setChatPeerTypingByTab(prev => ({ ...prev, [tab]: typing }));
+        change(!!event.typing);
+        if (event.typing) typingTimers[tab] = setTimeout(() => change(false), (event.ttl || 5) * 1000);
+      }
+      if (event.topic === 'chat' || event.topic === 'sync') void refreshMessages(event.reportId);
+      if (event.topic === 'geofence' || event.topic === 'sync') void refreshBoundary();
+      if (event.topic === 'assignment' || event.topic === 'sync') {
+        clearTimeout(assignmentTimer);
+        assignmentTimer = setTimeout(() => {
+          setRevision(value => value + 1);
+          void refreshIncomingIncidentRef.current();
+        }, 100);
+      }
+    }, account => {
+      setUserName(account.name || DEFAULT_CONFIG.responder_name);
+      void syncResponderAccount(account).then(() => {
+        if (active) setUnitId(Number(account.unit_id) || null);
+      }).catch(() => console.warn('Unable to sync account'));
+    }, () => void confirmLogout());
+    return () => {
+      active = false;
+      stop();
+      clearTimeout(assignmentTimer);
+      Object.values(typingTimers).forEach(timer => clearTimeout(timer));
+    };
+  }, [isLoggedIn, currentUserId, confirmLogout]);
 
   const cancelLogout = useCallback(() => {
     setShowLogoutModal(false);
@@ -1086,29 +1108,22 @@ const AppContent = () => {
 
   const chatMessagesForScreen =
     chatScreenMode === 'history' ? historyChatMessages : filteredChatMessages;
-  const chatScreenTitle =
-    chatScreenMode === 'history'
-      ? historyChatTitle
-      : state.activeChatTab === 'dispatcher'
-        ? 'Dispatcher Chat'
-        : 'Citizen Chat';
-  const chatScreenSubtitle =
-    chatScreenMode === 'history'
-      ? 'Historical conversation'
-      : state.activeChatTab === 'dispatcher'
-        ? 'Dispatcher conversation'
-        : 'Citizen conversation';
+  const chatScreenTitle = chatScreenMode === 'history' ? historyChatTitle : 'Incident chat';
+  const chatScreenSubtitle = chatScreenMode === 'history' ? 'Historical conversation'
+    : [state.activeIncident?.type, state.activeIncident?.location].filter(Boolean).join(' · ');
 
-  const isStatusCompleted = trackerCurrentStatus === 'Completed';
-  const mapShouldBeFullscreen = state.isMapFullscreen;
-  const portraitMapHeight = Math.min(Math.max(screenHeight * 0.4, 280), 440);
+  const full = state.isMapFullscreen;
+  const available = screenHeight - insets.top - insets.bottom;
+  const [footerHeight, setFooterHeight] = useState(72);
+  const mapHeight = full ? available - (state.activeIncident ? footerHeight : 0)
+    : Math.max(224, available - (state.activeIncident ? 349 : 286));
   const [isMovingBearingEnabled, setIsMovingBearingEnabled] = useState(false);
-  const [mapProvider, setMapProvider] = useState<MapProvider>('google');
+  const [satellite, setSatellite] = useState(false);
+  const [mapProvider, setMapProvider] = useState<MapProvider>('maplibre');
   const [isFollowingUser, setIsFollowingUser] = useState(true);
 
   const getNextStatusButton = useCallback(() => {
     const currentStatus = trackerCurrentStatus;
-    console.log('getNextStatusButton - currentStatus:', currentStatus);
     if (currentStatus === 'Active' || currentStatus === 'Ongoing') {
       return {
         label: 'Arrived',
@@ -1136,7 +1151,7 @@ const AppContent = () => {
     return null;
   }, [trackerCurrentStatus]);
 
-  const handleNextStatus = useCallback(async () => {
+  const applyNextStatus = useCallback(async () => {
     const nextStatus = getNextStatusButton();
     if (nextStatus) {
       try {
@@ -1164,6 +1179,10 @@ const AppContent = () => {
   }, [getNextStatusButton, handleUpdateStatus, state.activeIncident?.id]);
 
   const nextStatusButton = getNextStatusButton();
+  const handleNextStatus = () => setPanel('Confirm');
+  useEffect(() => {
+    setPanel(null);
+  }, [state.activeIncident?.id, trackerCurrentStatus, isLoggedIn]);
 
   // Navigate to MarkerSelect after login if no marker saved
   // MUST be before any early returns to comply with Rules of Hooks
@@ -1175,13 +1194,19 @@ const AppContent = () => {
 
   const handleMarkerSaved = useCallback((markerKey: MarkerKey) => {
     setSelectedMarkerKey(markerKey);
+    const store = useRouteStore.getState();
+    const mode = markerKey === 'man' ? 'foot' : 'driving';
+    if (store.routeProfile !== mode) {
+      store.clearRoute();
+      store.setRouteProfile(mode);
+    }
     navigate('Home');
   }, []);
 
   // Show loading screen while checking auto-login
   if (isAutoLoggingIn) {
     return (
-      <ThemeProvider>
+      <>
         <View
           style={{
             flex: 1,
@@ -1189,213 +1214,76 @@ const AppContent = () => {
             alignItems: 'center',
             backgroundColor: theme.background,
           }}>
-          <ActivityIndicator size="large" color={DEFAULT_CONFIG.primary_color} />
+          <ActivityIndicator size="large" color={theme.primary} />
           <Text style={{ color: theme.text, marginTop: 16 }}>
             Checking login status...
           </Text>
         </View>
-      </ThemeProvider>
+      </>
     );
   }
 
   // Show login screen if not logged in
   if (!isLoggedIn) {
     return (
-      <ThemeProvider>
-        <LoginForm onLogin={handleLogin} isDarkMode={isDarkMode} />
-      </ThemeProvider>
+      <>
+        <LoginForm onToggleTheme={handleToggleTheme} onLogin={handleLogin} isDarkMode={isDarkMode} />
+      </>
     );
   }
 
-  // Show the loading screen until the device returns its first location.
-  if (isLoggedIn && !isLocationSynced) {
-    return (
-      <ThemeProvider>
-        <View
-          style={{
-            flex: 1,
-            justifyContent: 'center',
-            alignItems: 'center',
-            backgroundColor: theme.background,
-          }}>
-          <ActivityIndicator size="large" color={DEFAULT_CONFIG.primary_color} />
-          <Text
-            style={{
-              color: theme.text,
-              marginTop: 16,
-              fontWeight: 'bold',
-            }}>
-            Getting current location...
-          </Text>
-        </View>
-      </ThemeProvider>
-    );
-  }
+  const unitLabel = MARKER_OPTIONS.find(m => m.key === selectedMarkerKey)?.label ?? 'Default arrow';
+  const gpsLabel = offline ? 'Offline' : isLocationSynced && gpsReady ? 'GPS live' : gpsReady ? 'Sync pending' : 'Waiting for GPS';
+  const gpsSummary = gpsReady ? gpsLabel + ' · ' + motion : gpsLabel;
+  const routeEstimate = distanceM != null && durationS != null
+    ? (distanceM < 10 ? 'Route under 10 m' : Math.max(1, Math.ceil(durationS / 60)) + ' min  ·  ' +
+      (distanceM < 1000 ? Math.round(distanceM) + ' m' : (distanceM / 1000).toFixed(1) + ' km'))
+    : null;
+  const homeVisibility = { display: full ? 'none' : 'flex' } as const;
+  const renderHeader = () => (
+    <View style={{ ...homeVisibility, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, height: 62, gap: 9 }}>
+      <MaterialCommunityIcons name="shield-plus-outline" size={35} color={isDarkMode ? '#33D8FF' : '#0755DD'} />
+      <View style={{ flex: 1 }}>
+        <Text style={{ fontSize: 19, fontWeight: '800', color: theme.text }}>IroRescue</Text>
+        <Text style={{ fontSize: 13, color: theme.textSecondary }}>Responder</Text>
+      </View>
+      <TouchableOpacity accessibilityLabel="Switch theme" onPress={handleToggleTheme} style={{ padding: 12 }}>
+        <Icon name={isDarkMode ? 'sun' : 'moon'} size={22} color={theme.text} />
+      </TouchableOpacity>
+      <TouchableOpacity accessibilityLabel="More" onPress={() => setPanel('More')} style={{ backgroundColor: theme.surfaceAlt, padding: 11, borderRadius: 30 }}>
+        <Text style={{ fontWeight: '800', color: theme.text }}>{userName.trim().split(/\s+/).slice(0, 2).map(n => n[0]).join('').toUpperCase()}</Text>
+      </TouchableOpacity>
+    </View>
+  );
 
-  const renderStatusBadge = () => {
-    if (state.activeIncident) {
-      const badgeStatus = trackerCurrentStatus;
-      const color = STATUS_COLORS[badgeStatus] || STATUS_COLORS.Pending;
-      return (
-        <View style={[styles.statusBadge, { backgroundColor: color }]}>
-          <Text style={styles.statusBadgeText}>{badgeStatus}</Text>
-        </View>
-      );
-    }
-    // When no active incident — show car icon button to open marker selector
+  const menuRow = (title: string, icon: React.ComponentProps<typeof MaterialCommunityIcons>['name'], action: () => void) => {
+    const color = title === 'Log out' ? '#EF4456' : theme.text;
     return (
-      <TouchableOpacity
-        style={[styles.markerPickerBtn, { backgroundColor: theme.surfaceAlt }]}
-        onPress={() => navigate('MarkerSelect')}
-        activeOpacity={0.8}>
-        <Icon name="car" size={20} color={DEFAULT_CONFIG.primary_color} />
+      <TouchableOpacity accessibilityRole="button" onPress={action} style={{ flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: 15, backgroundColor: theme.surfaceAlt }}>
+        <MaterialCommunityIcons name={icon} size={22} color={color} />
+        <Text style={{ flex: 1, fontSize: 16, fontWeight: '700', color }}>{title}</Text>
+        <Icon name="chevron-right" color={theme.textSecondary} size={18} />
       </TouchableOpacity>
     );
   };
-
-  const renderHeader = (overlay = false) => (
-    <View
-      style={[
-        styles.header,
-        { backgroundColor: theme.surface, borderBottomColor: theme.surfaceAlt },
-        overlay && { paddingTop: insets.top },
-        overlay && styles.headerOverlay,
-      ]}>
-      <View style={styles.headerLeft}>
-        <View style={[styles.headerIcon, { backgroundColor: DEFAULT_CONFIG.primary_color }]}>
-          <Image source={require('./assets/icon.png')} style={styles.headerLogo} />
-        </View>
-        <View style={styles.headerIdentity}>
-          <Text style={[styles.headerTitle, { color: theme.text }]} numberOfLines={1}>
-            {DEFAULT_CONFIG.app_title}
-          </Text>
-          <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]} numberOfLines={1}>
-            {userName}
-          </Text>
-          <View style={[styles.headerRole, { backgroundColor: isDarkMode ? '#0B2852' : '#DBEAFE' }]}>
-            <Icon name="walk" size={14} color="#2788FF" />
-            <Text style={styles.headerRoleText}>Responder</Text>
-          </View>
-        </View>
-      </View>
-      <View style={styles.headerRight}>
-        <TouchableOpacity
-          onPress={handleLogout}
-          style={[styles.logoutButton, { backgroundColor: theme.surfaceAlt }]}>
-          <Icon name="logout" size={17} color={theme.text} />
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={handleToggleTheme}
-          style={[styles.themeButton, { backgroundColor: theme.surfaceAlt }]}>
-          <Icon name={isDarkMode ? 'moon' : 'sun'} size={22} color={theme.text} />
-        </TouchableOpacity>
-        {renderStatusBadge()}
-      </View>
-    </View>
+  const choice = (label: string, icon: React.ComponentProps<typeof MaterialCommunityIcons>['name'], selected: boolean, onPress: () => void) => (
+    <TouchableOpacity accessibilityRole="radio" accessibilityState={{ checked: selected }} onPress={onPress}
+      style={{ flex: 1, flexDirection: 'row', gap: 7, alignItems: 'center', borderRadius: 14, borderWidth: 1.5,
+        borderColor: selected ? isDarkMode ? '#29DBF8' : '#0755DD' : theme.border, backgroundColor: theme.surfaceAlt, padding: 12 }}>
+      <MaterialCommunityIcons name={icon} size={22} color={theme.text} />
+      <Text style={{ flexShrink: 1, fontWeight: '700', color: theme.text }}>{label}</Text>
+    </TouchableOpacity>
   );
-
-  const formatIncidentTime = (timestamp?: string | null) => {
-    if (!timestamp) {
-      return 'Monitoring';
-    }
-
-    try {
-      return new Date(timestamp.replace(' ', 'T')).toLocaleTimeString('en-US', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      });
-    } catch {
-      return 'Monitoring';
+  const section = (label: string) => <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16, marginTop: 6 }}>{label}</Text>;
+  const profile = (mode: 'driving' | 'foot') => {
+    if (mode !== routeProfile) {
+      useRouteStore.getState().clearRoute();
+      useRouteStore.getState().setRouteProfile(mode);
     }
   };
 
-  const renderSectionHeader = (eyebrow: string, title: string, subtitle: string) => (
-    <View style={styles.sectionHeaderBlock}>
-      <Text style={[styles.sectionEyebrow, { color: DEFAULT_CONFIG.primary_color }]}>
-        {eyebrow}
-      </Text>
-      <Text style={[styles.sectionTitle, { color: theme.text }]}>{title}</Text>
-      <Text style={[styles.sectionSubtitle, { color: theme.textSecondary }]}>{subtitle}</Text>
-    </View>
-  );
-
-  const renderHeroMetric = (label: string, value: string) => (
-    <View
-      style={[
-        styles.heroMetricCard,
-        { backgroundColor: theme.background, borderColor: theme.surfaceAlt },
-      ]}>
-      <View
-        style={[
-          styles.metricIcon,
-          {
-            backgroundColor:
-              label === 'Status'
-                ? isDarkMode
-                  ? '#063B3A'
-                  : '#D8F6EE'
-                : isDarkMode
-                  ? '#0B2852'
-                  : '#DBEAFE',
-          },
-        ]}>
-        <Icon
-          name={label === 'Status' ? 'check' : label === 'Responder' ? 'walk' : 'clock'}
-          size={21}
-          color={label === 'Status' ? '#11D6BE' : '#2788FF'}
-        />
-      </View>
-      <Text
-        style={[
-          styles.heroMetricLabel,
-          { color: label === 'Status' ? '#11D6BE' : theme.textSecondary },
-        ]}>
-        {label}
-      </Text>
-      <Text style={[styles.heroMetricValue, { color: theme.text }]} numberOfLines={2}>
-        {value}
-      </Text>
-      <Text style={[styles.heroMetricDetail, { color: theme.textSecondary }]} numberOfLines={1}>
-        {label === 'Status' ? 'Ready to respond' : label === 'Responder' ? 'On duty' : 'Just now'}
-      </Text>
-    </View>
-  );
-
   const renderHomeScreen = () => {
     return (
-      <View style={{ flex: 1 }}>
-        {/* Always mounted Fullscreen Map, hidden when not active */}
-        <View
-          style={[
-            { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 999 },
-            state.isMapFullscreen ? { display: 'flex' } : { display: 'none' },
-          ]}>
-          <FullscreenMapScreen
-            isDarkMode={isDarkMode}
-            theme={theme}
-            headerComponent={renderHeader(true)}
-            incident={state.activeIncident}
-            onToggleFullscreen={handleRestoreMapSize}
-            isStatusCompleted={isStatusCompleted}
-            isActive={state.isMapFullscreen}
-            nextStatusButton={nextStatusButton}
-            onNextStatus={handleNextStatus}
-            onOpenChat={handleOpenChat}
-            markerKey={selectedMarkerKey}
-            mapProvider={mapProvider}
-            onMapProviderChange={setMapProvider}
-            isMovingBearingEnabled={isMovingBearingEnabled}
-            onMovingBearingChange={setIsMovingBearingEnabled}
-            isFollowingUser={isFollowingUser}
-            onFollowingUserChange={setIsFollowingUser}
-          />
-        </View>
-
-        {/* Normal layout, Map is hidden when fullscreen is active */}
-        <View
-          style={[{ flex: 1 }, state.isMapFullscreen ? { display: 'none' } : { display: 'flex' }]}>
-          <Background />
           <SafeAreaView style={[styles.container, { backgroundColor: theme.background }]}>
             <StatusBar
               barStyle={isDarkMode ? 'light-content' : 'dark-content'}
@@ -1406,235 +1294,221 @@ const AppContent = () => {
             <ScrollView
               ref={scrollViewRef}
               style={styles.mainContent}
-              contentContainerStyle={[
-                styles.mainContentContainer,
-                { paddingBottom: Math.max(insets.bottom, 16) + 24 },
-              ]}
+              contentContainerStyle={{ paddingBottom: full ? 0 : 16 }}
               showsVerticalScrollIndicator={false}
-              scrollEnabled={!isMapInteracting}>
-              <View style={styles.homeStack}>
-                <View style={styles.operationCards}>
-                  <View style={[styles.operationCard, styles.operationCardReady]}>
-                    <View style={[styles.operationIcon, { backgroundColor: isDarkMode ? '#052D35' : '#D8F6EE' }]}>
-                      <Icon name="layers" size={25} color="#11D6BE" />
-                    </View>
-                    <View style={styles.operationCopy}>
-                      <Text style={[styles.operationLabel, { color: theme.textSecondary }]}>
-                        Operation mode
-                      </Text>
-                      <Text
-                        style={[styles.operationTitle, { color: theme.text }]}
-                        numberOfLines={1}>
-                        {state.activeIncident ? 'Responding' : 'Standby Mode'}
-                      </Text>
-                      <Text
-                        style={[styles.operationSubtitle, { color: theme.textSecondary }]}
-                        numberOfLines={1}>
-                        {state.activeIncident
-                          ? `Report #${state.activeIncident.id}`
-                          : 'Ready for deployment'}
-                      </Text>
-                    </View>
+              scrollEnabled={!full}>
+              <View key="map-stage">
+                {!full && !state.activeIncident && (
+                  <View style={{ marginHorizontal: 17, marginVertical: 10, gap: 5 }}>
+                    <Text style={{ color: theme.text, fontSize: 25, fontWeight: '800' }}>{userName}</Text>
+                    <Text style={{ color: theme.textSecondary, fontSize: 16 }}>Unit {unitId} · {unitLabel}</Text>
                   </View>
-
-                  <View style={[styles.operationCard, styles.operationCardMap]}>
-                    <View style={[styles.operationIcon, { backgroundColor: isDarkMode ? '#0B2852' : '#DBEAFE' }]}>
-                      <Icon name="my-location" size={25} color="#2788FF" />
-                    </View>
-                    <View style={styles.operationCopy}>
-                      <Text style={[styles.operationLabel, { color: theme.textSecondary }]}>
-                        Live map
-                      </Text>
-                      <Text
-                        style={[styles.operationTitle, { color: theme.text }]}
-                        numberOfLines={1}>
-                        {isLocationSynced ? 'Ready' : 'Connecting'}
-                      </Text>
-                      <Text
-                        style={[styles.operationSubtitle, { color: theme.textSecondary }]}
-                        numberOfLines={1}>
-                        {isLocationSynced ? 'Tracking active' : 'Syncing location'}
-                      </Text>
-                    </View>
-                    <View
-                      style={[
-                        styles.liveDot,
-                        { backgroundColor: isLocationSynced ? '#11D6BE' : '#F59E0B' },
-                      ]}
-                    />
-                  </View>
+                )}
+                <View style={{ ...homeVisibility, flexDirection: 'row', paddingHorizontal: 14, paddingBottom: 10, gap: 8 }}>
+                  <TouchableOpacity accessibilityLabel="Map options" onPress={() => setPanel('Map options')} style={[styles.summaryChip, { backgroundColor: theme.surfaceAlt }]}>
+                    <Icon name="layers" size={18} color={theme.text} />
+                    <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.text, fontWeight: '700' }}>{state.activeIncident ? 'Unit ' + (unitId ?? '') : 'On standby'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setPanel('Location history')} style={[styles.summaryChip, { flex: 1.6, backgroundColor: theme.surfaceAlt }]}>
+                    <Icon name="my-location" size={18} color={offline || !gpsReady ? '#E78D15' : '#10B981'} />
+                    <Text adjustsFontSizeToFit numberOfLines={1} style={{ flexShrink: 1, color: theme.text, fontWeight: '700' }}>{gpsSummary}</Text>
+                  </TouchableOpacity>
                 </View>
 
-                <View
-                  style={[
-                    styles.mapPanel,
-                    { borderColor: theme.border, backgroundColor: theme.background },
-                  ]}>
+                <View style={{ marginHorizontal: full || state.activeIncident ? 0 : 14 }}>
                   <Map
                     isDarkMode={isDarkMode}
-                    isFullscreen={false}
-                    isActive={!state.isMapFullscreen}
+                    isFullscreen={full}
+                    isActive={currentRoute === 'Home' && !state.showIncomingModal}
                     incident={state.activeIncident}
-                    onToggleFullscreen={isStatusCompleted ? () => {} : handleToggleMapFullscreen}
-                    onRestoreSize={() => {}}
-                    onMapPress={() => setIsMapInteracting(true)}
-                    onMapRelease={() => setIsMapInteracting(false)}
-                    showFullscreenToggle={!isStatusCompleted}
-                    mapHeight={portraitMapHeight}
-                    containerStyle={styles.heroMap}
+                    onToggleFullscreen={full ? handleRestoreMapSize : handleToggleMapFullscreen}
+                    onRestoreSize={handleRestoreMapSize}
+                    onOptions={() => setPanel('Map options')}
+                    mapHeight={mapHeight}
                     isMovingBearingEnabled={isMovingBearingEnabled}
                     onMovingBearingChange={setIsMovingBearingEnabled}
                     isFollowingUser={isFollowingUser}
                     onFollowingUserChange={setIsFollowingUser}
                     markerKey={selectedMarkerKey}
+                    satellite={satellite}
                     mapProvider={mapProvider}
                     onMapProviderChange={setMapProvider}
                   />
                 </View>
               </View>
 
-              {/* Action Buttons - Show only when there's an active incident */}
-              {state.activeIncident && nextStatusButton && (
-                <View
-                  style={styles.actionButtonsContainer}
-                  key={`buttons-${nextStatusButton.label}`}>
-                  <TouchableOpacity
-                    style={[styles.actionButton, { backgroundColor: nextStatusButton.color }]}
-                    onPress={handleNextStatus}>
-                    <Icon name={nextStatusButton.icon as any} size={20} color="#fff" />
-                    <Text style={styles.actionButtonText}>{nextStatusButton.label}</Text>
+              {state.activeIncident && (
+                <View style={[styles.sheet, homeVisibility, { backgroundColor: theme.surface }]}>
+                  <View style={{ alignSelf: 'center', width: 42, height: 4, backgroundColor: theme.textSecondary, borderRadius: 4 }} />
+                  <TouchableOpacity accessibilityLabel="Show incident details" onPress={() => scrollViewRef.current?.scrollTo({ y: Math.max(0, detailsYRef.current - 140) })}>
+                    <Text style={{ color: theme.text, fontWeight: '700', fontSize: 16 }}>
+                      <Text style={{ color: '#18BF78' }}>●  </Text>{['Active','Ongoing'].includes(trackerCurrentStatus) ? 'Responding' : trackerCurrentStatus}
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center', marginTop: 12 }}>
+                      <View style={{ backgroundColor: theme.surfaceAlt, padding: 11, borderRadius: 12 }}>
+                        <Icon name={state.activeIncident.icon || 'warning'} size={25} color={theme.text} />
+                      </View>
+                      <View style={{ flex: 1, gap: 3 }}>
+                        <Text numberOfLines={1} style={{ color: theme.text, fontSize: 22, fontWeight: '800' }}>{state.activeIncident.type}</Text>
+                        <Text numberOfLines={1} style={{ color: theme.textSecondary }}>{state.activeIncident.location}</Text>
+                      </View>
+                      <Icon name="chevron-right" size={18} color={theme.textSecondary} />
+                    </View>
                   </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[styles.actionButton, { backgroundColor: '#10B981' }]}
-                    onPress={handleOpenChat}>
-                    <Icon name="chat" size={20} color="#fff" />
-                    <Text style={styles.actionButtonText}>Chats</Text>
-                  </TouchableOpacity>
+                  {!!routeEstimate && <Text style={{ backgroundColor: theme.surfaceAlt, padding: 10, borderRadius: 12, color: theme.text, fontWeight: '700' }}>◷   {distanceM != null && distanceM >= 10 ? 'ETA ' : ''}{routeEstimate}</Text>}
+                  <View style={{ flexDirection: 'row', gap: 12 }}>
+                    <TouchableOpacity style={[styles.actionButton, { backgroundColor: theme.surfaceAlt }]} onPress={handleOpenChat}>
+                      <Icon name="chat" size={20} color={theme.text} />
+                      <Text style={[styles.actionButtonText, { color: theme.text }]}>{chatButtonHasPeerTyping ? 'Typing…' : 'Chat'}</Text>
+                      {(unreadTabs.citizen || unreadTabs.dispatcher) && <View accessible accessibilityLabel="Unread messages" style={{ backgroundColor: '#ED3047', width: 12, height: 12, borderRadius: 6 }} />}
+                    </TouchableOpacity>
+                    {nextStatusButton && <TouchableOpacity style={[styles.actionButton, { backgroundColor: accent }]} onPress={handleNextStatus}>
+                      <Icon name="check" size={20} color="white" />
+                      <Text style={styles.actionButtonText}>{nextStatusButton.label}</Text>
+                    </TouchableOpacity>}
+                  </View>
                 </View>
               )}
-
-              <View style={[styles.heroMetricsRow, styles.homeMetrics]}>
-                {renderHeroMetric(
-                  'Status',
-                  state.activeIncident ? trackerCurrentStatus : 'Available'
-                )}
-                {renderHeroMetric('Responder', userName)}
-                {renderHeroMetric(
-                  'Last Update',
-                  state.activeIncident
-                    ? formatIncidentTime(state.activeIncident.timeReported)
-                    : 'Monitoring'
-                )}
-              </View>
-
               {state.activeIncident ? (
-                <>
-                  {trackerCurrentStatus !== 'Completed' && (
-                    <>
-                      {renderSectionHeader(
-                        'Fast Access',
-                        'Quick Actions',
-                        'Open the tools you need first while actively responding.'
-                      )}
-                      <QuickAccess
-                        onOpenChat={handleOpenChat}
-                        onOpenHistory={handleOpenHistory}
-                        onOpenStatus={handleScrollToStatus}
-                        hasChatPeerTyping={chatButtonHasPeerTyping}
-                        currentStatus={trackerCurrentStatus}
-                        isDarkMode={isDarkMode}
-                        onUpdateStatus={handleUpdateStatus}
-                      />
-                    </>
-                  )}
-
-                  {renderSectionHeader(
-                    'Dispatch Summary',
-                    'Incident Details',
-                    'Review the assigned report, timeline, and responder reference info.'
-                  )}
+                <View onLayout={event => { detailsYRef.current = event.nativeEvent.layout.y; }} style={{ ...homeVisibility, marginHorizontal: 14, marginTop: 20, gap: 14 }}>
                   <IncidentDetails
                     incident={state.activeIncident}
-                    responderName={DEFAULT_CONFIG.responder_name}
+                    responderName={userName}
                     isDarkMode={isDarkMode}
                   />
 
-                  {renderSectionHeader(
-                    'Progress',
-                    'Status Timeline',
-                    'Update the incident as the team moves from dispatch to completion.'
-                  )}
+                  <QuickAccess
+                    onOpenChat={handleOpenChat}
+                    onOpenHistory={handleOpenHistory}
+                    onOpenStatus={handleScrollToStatus}
+                    hasUnread={unreadTabs.citizen || unreadTabs.dispatcher}
+                    hasChatPeerTyping={chatButtonHasPeerTyping}
+                    isDarkMode={isDarkMode}
+                  />
                   <View
                     onLayout={(event) => {
                       statusTrackerYRef.current = event.nativeEvent.layout.y;
                     }}>
                     <StatusTracker
+                      revision={revision}
                       incidentId={state.activeIncident.id}
                       onUpdateStatus={handleUpdateStatus}
                       isDarkMode={isDarkMode}
                     />
                   </View>
 
-                  {renderSectionHeader(
-                    'Communication',
-                    'Team Actions',
-                    'Jump into report chat or open previously handled incident history.'
-                  )}
-                  <ActionBar
-                    onOpenChat={handleOpenChat}
-                    onOpenHistory={handleOpenHistory}
-                    hasChatPeerTyping={chatButtonHasPeerTyping}
-                  />
-                </>
-              ) : (
-                <>
-                  {renderSectionHeader(
-                    'Standby Queue',
-                    'No Active Report',
-                    'Stay ready while the system continues monitoring for new incidents.'
-                  )}
-                  <View
-                    style={[
-                      styles.emptyStateCard,
-                      { backgroundColor: theme.surface, borderColor: theme.surfaceAlt },
-                    ]}>
-                    <View
-                      style={[
-                        styles.emptyStateIconWrap,
-                        { backgroundColor: theme.background, borderColor: theme.surfaceAlt },
-                      ]}>
-                      <Icon name="history" size={22} color={DEFAULT_CONFIG.primary_color} />
-                    </View>
-                    <Text style={[styles.emptyStateTitle, { color: theme.text }]}>
-                      No active report assigned
-                    </Text>
-                    <Text style={[styles.emptyStateBody, { color: theme.textSecondary }]}>
-                      Keep the live map visible, confirm your location is updating, and use history
-                      to review previous responses while waiting for the next dispatch.
-                    </Text>
-                    <TouchableOpacity
-                      style={[
-                        styles.emptyStateButton,
-                        { backgroundColor: DEFAULT_CONFIG.primary_color },
-                      ]}
-                      onPress={handleOpenHistory}>
-                      <Icon name="history" size={18} color="#fff" />
-                      <Text style={styles.emptyStateButtonText}>Open History</Text>
-                    </TouchableOpacity>
-                  </View>
-                </>
-              )}
+                </View>
+              ) : null}
             </ScrollView>
+            {full && state.activeIncident && (
+              <View onLayout={event => setFooterHeight(event.nativeEvent.layout.height)}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, backgroundColor: theme.surface }}>
+                <TouchableOpacity onPress={handleOpenChat} accessibilityLabel="Chat" style={{ padding: 8 }}>
+                  <Icon name="chat" color={theme.text} size={23} />
+                </TouchableOpacity>
+                <Text style={{ color: theme.text, fontSize: 16, fontWeight: '800', flex: 1 }}>{routeEstimate ?? state.activeIncident.type}</Text>
+                {nextStatusButton && <TouchableOpacity style={[styles.actionButton, { backgroundColor: accent }]} onPress={handleNextStatus}>
+                  <Text style={styles.actionButtonText}>{nextStatusButton.label}</Text>
+                </TouchableOpacity>}
+              </View>
+            )}
+            {!full && !state.activeIncident && <View style={{ flexDirection: 'row', backgroundColor: theme.surface, borderTopWidth: 1, borderColor: theme.border }}>
+              {([
+                ['Home', 'home', () => scrollViewRef.current?.scrollTo({ y: 0 })],
+                ['Chats', 'message-outline', handleOpenChat],
+                ['History', 'history', handleOpenHistory],
+                ['More', 'dots-horizontal', () => setPanel('More')],
+              ] as const).map(([label, icon, press]) => (
+                <TouchableOpacity key={label} accessibilityRole="button" onPress={press} style={{ flex: 1, alignItems: 'center', paddingVertical: 9, gap: 3 }}>
+                  <MaterialCommunityIcons name={icon} size={23} color={label === 'Home' ? accent : theme.textSecondary} />
+                  <Text style={{ color: theme.text, fontSize: 12 }}>{label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>}
+            <Modal transparent visible={panel !== null} animationType="slide" onRequestClose={() => setPanel(null)}>
+              <View style={{ flex: 1, backgroundColor: '#02091588', justifyContent: 'flex-end' }}>
+                <TouchableOpacity accessibilityLabel="Close" style={{ flex: 1 }} onPress={() => setPanel(null)} />
+                <ScrollView style={{ maxHeight: '85%', flexGrow: 0, backgroundColor: theme.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24 }}
+                  contentContainerStyle={{ gap: 10, padding: 20, paddingBottom: insets.bottom + 20 }}>
+                  <View style={{ alignSelf: 'center', borderRadius: 4, backgroundColor: theme.textSecondary, width: 46, height: 4 }} />
+                  <Text style={{ fontSize: 24, color: theme.text, fontWeight: '800' }}>
+                    {panel === 'Confirm' ? nextStatusButton?.status === 'Arrived' ? 'Confirm arrival?' : 'Confirm status update?' : panel}
+                  </Text>
+                  {panel === 'Confirm' && nextStatusButton && <>
+                    <Text style={{ color: theme.textSecondary, fontSize: 16 }}>Mark {state.activeIncident?.type} #{state.activeIncident?.id} as {nextStatusButton.label}?</Text>
+                    <View style={styles.optionPair}>
+                      <TouchableOpacity onPress={() => setPanel(null)} style={[styles.actionButton, { backgroundColor: theme.surfaceAlt }]}>
+                        <Text style={[styles.actionButtonText, { color: theme.text }]}>Cancel</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => { setPanel(null); void applyNextStatus(); }} style={[styles.actionButton, { backgroundColor: accent }]}>
+                        <Text style={styles.actionButtonText}>Confirm</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </>}
+                  {panel === 'More' && <>
+                    <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center', paddingVertical: 8 }}>
+                      <MaterialCommunityIcons name="account-circle" size={50} color="#3182F6" />
+                      <View style={{ flex: 1 }}>
+                        <Text style={{ color: theme.text, fontWeight: '800', fontSize: 19 }}>{userName}</Text>
+                        <Text style={{ color: theme.textSecondary }}>Unit {unitId} · {unitLabel}</Text>
+                      </View>
+                    </View>
+                    {menuRow('Change unit', 'ambulance', () => { setPanel(null); navigate('MarkerSelect'); })}
+                    {menuRow('Map options', 'map-outline', () => setPanel('Map options'))}
+                    {menuRow('Appearance · ' + (isDarkMode ? 'Dark' : 'Light'), isDarkMode ? 'weather-night' : 'white-balance-sunny', handleToggleTheme)}
+                    {menuRow('GPS status · ' + gpsSummary, 'crosshairs-gps', () => setPanel('Location history'))}
+                    {menuRow('Log out', 'logout', () => { setPanel(null); handleLogout(); })}
+                  </>}
+                  {panel === 'Map options' && <>
+                    {section('Map engine')}
+                    <View style={styles.optionPair}>
+                      {choice('Google Maps', 'google-maps', mapProvider === 'google', () => setMapProvider('google'))}
+                      {choice('MapLibre', 'layers-outline', mapProvider === 'maplibre', () => { setMapProvider('maplibre'); setSatellite(false); })}
+                    </View>
+                    {section('Map tiles')}
+                    <View style={styles.optionPair}>
+                      {choice('Street', 'road-variant', !satellite || mapProvider !== 'google', () => setSatellite(false))}
+                      {choice('Satellite', 'satellite-variant', satellite && mapProvider === 'google', () => { setMapProvider('google'); setSatellite(true); })}
+                    </View>
+                    <Text style={{ color: theme.textSecondary }}>Satellite uses Google Maps.</Text>
+                    {section('Travel mode')}
+                    <View style={styles.optionPair}>
+                      {choice('Driving', 'car-outline', routeProfile === 'driving', () => profile('driving'))}
+                      {choice('Walking', 'walk', routeProfile === 'foot', () => profile('foot'))}
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      {section('Follow location')}
+                      <Switch accessibilityLabel="Follow location" value={isFollowingUser} onValueChange={setIsFollowingUser} />
+                    </View>
+                  </>}
+                  {panel === 'Location history' && <>
+                    <Text style={{ color: theme.text, fontSize: 17 }}>{gpsSummary}</Text>
+                    <Text style={{ color: theme.text }}>{pending == null ? 'Checking storage…' : pending + ' points pending'}</Text>
+                    {lastBatch !== null && <Text style={{ color: theme.textSecondary }}>Last batch this session · {new Date(lastBatch).toLocaleTimeString()}</Text>}
+                    <Text style={{ color: theme.textSecondary }}>Saved on this device. Uploads automatically when online.</Text>
+                  </>}
+                  {panel !== 'Confirm' && <TouchableOpacity style={{ backgroundColor: accent, padding: 16, borderRadius: 14 }} onPress={() => setPanel(null)}>
+                    <Text style={{ textAlign: 'center', color: 'white', fontWeight: '800' }}>Done</Text>
+                  </TouchableOpacity>}
+                </ScrollView>
+              </View>
+            </Modal>
           </SafeAreaView>
-        </View>
-      </View>
     );
   };
 
   return (
-    <ThemeProvider>
-      <NavigationContainer ref={navigationRef} onReady={() => setIsNavigationReady(true)}>
+    <>
+      <NavigationContainer
+        theme={isDarkMode ? DarkTheme : DefaultTheme}
+        ref={navigationRef}
+        onReady={() => {
+          setIsNavigationReady(true);
+          // Replay only requests made before the navigator mounted. Focus events must not navigate back.
+          if (state.showChat) navigate('Chat');
+          else if (state.showHistory) navigate('History');
+        }}
+        onStateChange={() => setCurrentRoute(navigationRef.getCurrentRoute()?.name)}>
         <Stack.Navigator screenOptions={{ headerShown: false }}>
           <Stack.Screen name="Home">{() => renderHomeScreen()}</Stack.Screen>
           <Stack.Screen
@@ -1668,6 +1542,7 @@ const AppContent = () => {
                 readOnly={chatScreenMode === 'history'}
                 onTypingChange={chatScreenMode === 'live' ? handleResponderChatTyping : undefined}
                 peerIsTyping={chatScreenMode === 'live' && chatPeerIsTyping}
+                unreadTabs={chatScreenMode === 'live' ? unreadTabs : undefined}
                 typingTabs={chatScreenMode === 'live' ? chatPeerTypingByTab : undefined}
                 typingLabel={
                   state.activeChatTab === 'dispatcher'
@@ -1677,7 +1552,7 @@ const AppContent = () => {
                 chatTabs={
                   chatScreenMode === 'live'
                     ? [
-                        { key: 'dispatcher', label: 'Dispatcher' },
+                        { key: 'dispatcher', label: 'Dispatch' },
                         { key: 'citizen', label: 'Citizen' },
                       ]
                     : undefined
@@ -1701,6 +1576,7 @@ const AppContent = () => {
             }}>
             {({ navigation }) => (
               <HistoryScreen
+                revision={revision}
                 onBack={() => navigation.goBack()}
                 onOpenChat={handleOpenHistoryChat}
                 isDarkMode={isDarkMode}
@@ -1713,7 +1589,7 @@ const AppContent = () => {
                 isDarkMode={isDarkMode}
                 onSave={handleMarkerSaved}
                 initialMarker={selectedMarkerKey}
-                showBackButton={selectedMarkerKey !== null}
+                showBackButton
                 onBack={() => navigation.goBack()}
               />
             )}
@@ -1732,14 +1608,16 @@ const AppContent = () => {
       )}
 
       {renderLogoutModal()}
-    </ThemeProvider>
+    </>
   );
 };
 
 export default function App() {
   return (
     <SafeAreaProvider>
-      <AppContent />
+      <ThemeProvider>
+        <AppContent />
+      </ThemeProvider>
     </SafeAreaProvider>
   );
 }
@@ -1752,108 +1630,7 @@ const styles = StyleSheet.create({
     flex: 1,
     position: 'relative',
   },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: 14,
-    paddingHorizontal: 18,
-    borderBottomWidth: 0,
-    backgroundColor: 'transparent',
-  },
-  headerOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    zIndex: 20,
-  },
-  headerLeft: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  headerIdentity: {
-    flex: 1,
-    minWidth: 0,
-    gap: 2,
-  },
-  headerRole: {
-    alignSelf: 'flex-start',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    marginTop: 3,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 14,
-    backgroundColor: '#0B2852',
-  },
-  headerRoleText: {
-    color: '#2788FF',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  logoutButton: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerIcon: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: '#1D70D4',
-  },
-  headerLogo: {
-    width: 64,
-    height: 64,
-    borderRadius: 40,
-    resizeMode: 'contain',
-  },
-  headerTitle: {
-    fontSize: 22,
-    fontWeight: '700',
-  },
-  headerSubtitle: {
-    fontSize: 14,
-  },
-  headerRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  themeButton: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  statusBadge: {
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 16,
-  },
-  statusBadgeText: {
-    color: '#fff',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  markerPickerBtn: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 16, gap: 12 },
   mainContent: {
     flex: 1,
   },
@@ -1869,102 +1646,12 @@ const styles = StyleSheet.create({
   heroMap: {
     borderRadius: 16,
   },
-  operationCards: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-  operationCard: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 90,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 12,
-    borderRadius: 19,
-    borderWidth: 1,
-  },
-  operationCardReady: {
-    backgroundColor: 'rgba(0, 192, 170, 0.08)',
-    borderColor: '#00A995',
-  },
-  operationCardMap: {
-    backgroundColor: 'rgba(25, 111, 220, 0.09)',
-    borderColor: '#1670D4',
-  },
-  operationIcon: {
-    width: 54,
-    height: 54,
-    flexShrink: 0,
-    borderRadius: 27,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  operationCopy: {
-    flex: 1,
-    minWidth: 0,
-    gap: 3,
-  },
-  operationLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-    textTransform: 'uppercase',
-  },
-  operationTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-  },
-  operationSubtitle: {
-    fontSize: 10,
-  },
-  liveDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
+  optionPair: { flexDirection: 'row', gap: 10 },
+  summaryChip: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 7, padding: 11, borderRadius: 13 },
   mapPanel: {
     padding: 10,
     borderWidth: 1,
     borderRadius: 22,
-  },
-  heroMetricsRow: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  homeMetrics: {
-    marginTop: 14,
-  },
-  heroMetricCard: {
-    flex: 1,
-    minHeight: 142,
-    borderRadius: 18,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 14,
-    gap: 4,
-  },
-  metricIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 3,
-  },
-  heroMetricLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.4,
-  },
-  heroMetricValue: {
-    fontSize: 16,
-    fontWeight: '800',
-    lineHeight: 19,
-  },
-  heroMetricDetail: {
-    fontSize: 12,
   },
   sectionHeaderBlock: {
     gap: 2,
@@ -2032,52 +1719,6 @@ const styles = StyleSheet.create({
   confirmButtonText: {
     color: '#FFFFFF',
     fontWeight: '600',
-  },
-  emptyStateCard: {
-    borderRadius: 22,
-    borderWidth: 1,
-    padding: 22,
-    alignItems: 'center',
-    gap: 12,
-    shadowColor: '#000',
-    shadowOpacity: 0.1,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 4,
-  },
-  emptyStateIconWrap: {
-    width: 56,
-    height: 56,
-    borderRadius: 18,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyStateTitle: {
-    fontSize: 20,
-    fontWeight: '800',
-    textAlign: 'center',
-  },
-  emptyStateBody: {
-    fontSize: 14,
-    lineHeight: 21,
-    textAlign: 'center',
-  },
-  emptyStateButton: {
-    marginTop: 4,
-    minWidth: 180,
-    borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 18,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  emptyStateButtonText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: '800',
   },
   actionButtonsContainer: {
     flexDirection: 'row',

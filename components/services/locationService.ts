@@ -9,6 +9,7 @@ export interface LocationCoords {
   heading?: number;
   accuracy?: number;
   capturedAtMs?: number;
+  speed?: number;
 }
 
 interface LocationState {
@@ -35,8 +36,9 @@ class LocationService {
     lastUpdated: 0,
     permissionStatus: null,
   };
-  private watchSubscription: Location.LocationSubscription | null = null;
-  private locationInterval: NodeJS.Timeout | null = null;
+  private watchSubscription: Promise<Location.LocationSubscription> | null = null;
+  private listeners = new Set<(location: LocationCoords) => void>();
+
   private locationApi: AxiosInstance | null = null;
 
   static getInstance(): LocationService {
@@ -206,7 +208,7 @@ class LocationService {
       };
 
       console.log(`Location updated: ${latitude}, ${longitude} (accuracy: ${accuracy}m, heading: ${normalizedHeading ?? 'N/A'}°)`);
-      return { latitude, longitude, heading: normalizedHeading };
+      return { latitude, longitude, heading: normalizedHeading, capturedAtMs: locationResult.timestamp };
     } catch (error) {
       console.log(`Location fetch failed with accuracy ${options.accuracy}:`, error);
       return null;
@@ -225,74 +227,71 @@ class LocationService {
       return null;
     }
 
+    // Tracking and the visible map share one Expo watch, including during fullscreen transitions.
+    const listener = (point: LocationCoords) => callback(point);
+    this.listeners.add(listener);
+    const watch = this.watchSubscription ??= this.startWatch();
     try {
-      // Stop any existing watch
-      await this.stopWatching();
-
-      // Expo's balanced request can fail on offline Android devices with GPS only.
-      const providers = Platform.OS === 'android'
-        ? await Location.getProviderStatusAsync().catch(() => null)
-        : null;
-      const gpsOnly = providers?.gpsAvailable === true && providers.networkAvailable === false;
-      const subscription = await Location.watchPositionAsync(
-        {
-          accuracy: gpsOnly ? Location.Accuracy.High : Location.Accuracy.Balanced,
-          mayShowUserSettingsDialog: !gpsOnly,
-          timeInterval: 3000,  // Update every 3 seconds
-          distanceInterval: 5, // Or when moved 5 meters
-        },
-        (location) => {
-          const { latitude, longitude, accuracy, heading } = location.coords;
-
-          // Validate coordinates
-          if (!this.isValidCoordinate(latitude, longitude)) {
-            console.log('Invalid coordinates received from watch:', latitude, longitude);
-            return;
-          }
-
-          // Update cached location
-          this.locationState = {
-            current: { 
-              latitude, 
-              longitude,
-              heading: heading !== null && heading !== undefined ? heading : undefined,
-            },
-            lastUpdated: Date.now(),
-            accuracy: accuracy ?? undefined,
-            permissionStatus: this.locationState.permissionStatus,
-          };
-
-          callback({
-            latitude,
-            longitude,
-            heading: heading ?? undefined,
-            accuracy: accuracy ?? undefined,
-            capturedAtMs: location.timestamp,
-          });
-        }
-      );
-
-      this.watchSubscription = subscription;
-
+      await watch;
       return {
         remove: () => {
-          this.stopWatching();
+          if (this.listeners.delete(listener) && !this.listeners.size) void this.stopWatching();
         },
       };
     } catch (error) {
-      const watchError = new Error(`Failed to watch position: ${error}`);
-      console.log('Watch position error:', watchError);
-      errorCallback?.(watchError);
+      this.listeners.delete(listener);
+      if (this.watchSubscription === watch) this.watchSubscription = null;
+      errorCallback?.(new Error(`Failed to watch position: ${error}`));
       return null;
     }
   }
 
+  private async startWatch() {
+    // Expo's balanced request can fail on offline Android devices with GPS only.
+    const providers = Platform.OS === 'android'
+      ? await Location.getProviderStatusAsync().catch(() => null)
+      : null;
+    const gpsOnly = providers?.gpsAvailable === true && providers.networkAvailable === false;
+    return Location.watchPositionAsync(
+      {
+        accuracy: Location.Accuracy.High,
+        mayShowUserSettingsDialog: !gpsOnly,
+        timeInterval: 5000,
+        distanceInterval: 0, // Stationary fixes keep the unit online.
+      },
+      (location) => {
+        const { latitude, longitude, accuracy, heading } = location.coords;
+
+        // Validate coordinates
+        if (!this.isValidCoordinate(latitude, longitude)) {
+          console.log('Invalid coordinates received from watch:', latitude, longitude);
+          return;
+        }
+
+        const point = {
+          latitude,
+          longitude,
+          heading: heading ?? undefined,
+          accuracy: accuracy ?? undefined,
+          capturedAtMs: location.timestamp,
+          speed: location.coords.speed ?? undefined,
+        };
+        this.locationState = {
+          current: point,
+          lastUpdated: Date.now(),
+          accuracy: point.accuracy,
+          permissionStatus: this.locationState.permissionStatus,
+        };
+        for (const listener of this.listeners) listener(point);
+      }
+    );
+  }
+
   async stopWatching(): Promise<void> {
-    if (this.watchSubscription) {
-      await this.watchSubscription.remove();
-      this.watchSubscription = null;
-      console.log('Location watching stopped');
-    }
+    const watch = this.watchSubscription;
+    this.watchSubscription = null;
+    this.listeners.clear();
+    if (watch) (await watch.catch(() => null))?.remove();
   }
 
   // Get location with timeout
@@ -480,9 +479,6 @@ class LocationService {
       return null;
     }
 
-    // Stop any existing tracking
-    this.stopLocationTracking();
-
     console.log('[LocationTracking] Starting real-time GPS tracking...');
 
     // Send initial location immediately (force fresh GPS, not cache)
@@ -495,8 +491,6 @@ class LocationService {
     }
 
     // Watch for real GPS position changes and send each update to server.
-    // This replaces the old setInterval+getCachedLocation approach which
-    // kept sending the same stale cached position for up to 5 minutes.
     let trackingSubscription: Location.LocationSubscription | null = null;
     try {
       trackingSubscription = await Location.watchPositionAsync(
@@ -538,17 +532,8 @@ class LocationService {
         }
       );
     } catch (error) {
-      console.log('[LocationTracking] Failed to start GPS watch, falling back to interval polling:', error);
-      // Fallback: poll with forced refresh if watchPositionAsync fails
-      this.locationInterval = setInterval(async () => {
-        try {
-          const location = await this.getCurrentLocation(true); // forceRefresh = true
-          await this.sendLocationToServer(location);
-          console.log(`[LocationTracking] Fallback sent: ${location.latitude.toFixed(6)}, ${location.longitude.toFixed(6)}`);
-        } catch (err) {
-          console.log('[LocationTracking] Fallback send failed:', err);
-        }
-      }, 3000);
+      console.warn('[LocationTracking] Failed to start GPS watch:', error);
+      return null;
     }
 
     return {
@@ -557,18 +542,8 @@ class LocationService {
           trackingSubscription.remove();
           trackingSubscription = null;
         }
-        this.stopLocationTracking();
       },
     };
-  }
-
-  // Stop location tracking
-  stopLocationTracking(): void {
-    if (this.locationInterval) {
-      clearInterval(this.locationInterval);
-      this.locationInterval = null;
-      console.log('[LocationTracking] Location tracking stopped');
-    }
   }
 
   // Send location to server with optional heading override
@@ -612,7 +587,6 @@ class LocationService {
   // Cleanup method to be called on app shutdown
   cleanup(): void {
     this.stopWatching();
-    this.stopLocationTracking();
     this.clearCache();
   }
 }

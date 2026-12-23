@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getApps } from '@react-native-firebase/app';
 import type { FirebaseMessagingTypes, Messaging } from '@react-native-firebase/messaging';
 import {
   getInitialNotification,
@@ -38,6 +39,9 @@ type NotificationCallbacks = {
   ) => void | Promise<void>;
 };
 
+// The USB development client has no Firebase project. Release builds still require it.
+const messagingEnabled = !__DEV__ || getApps().some(app => app.name === '[DEFAULT]');
+
 class FirebaseNotificationService {
   private currentToken: string | null = null;
   private initialNotificationHandled = false;
@@ -50,6 +54,7 @@ class FirebaseNotificationService {
   }
 
   async initialize(callbacks: NotificationCallbacks = {}): Promise<string | null> {
+    if (!messagingEnabled) return null;
     await this.requestPermissions();
     await this.registerDeviceForRemoteMessages();
 
@@ -89,6 +94,7 @@ class FirebaseNotificationService {
   }
 
   async getToken(): Promise<string | null> {
+    if (!messagingEnabled) return null;
     if (this.currentToken) {
       return this.currentToken;
     }
@@ -265,8 +271,10 @@ class FirebaseNotificationService {
 
 const firebaseNotificationService = new FirebaseNotificationService();
 
-setBackgroundMessageHandler(getMessaging(), async (remoteMessage) => {
-  await firebaseNotificationService.presentNotification(remoteMessage);
-});
+if (messagingEnabled) {
+  setBackgroundMessageHandler(getMessaging(), async (remoteMessage) => {
+    await firebaseNotificationService.presentNotification(remoteMessage);
+  });
+}
 
 export default firebaseNotificationService;

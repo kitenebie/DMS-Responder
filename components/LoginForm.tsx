@@ -9,10 +9,11 @@ import {
   KeyboardAvoidingView,
   Platform,
   Alert,
-  Image,
+  ScrollView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Svg, { Path } from 'react-native-svg';
 import { Icon } from './Icon';
 import { login } from './lib/auth';
 import { getTheme } from '../src/utils';
@@ -20,9 +21,10 @@ import { getTheme } from '../src/utils';
 interface LoginFormProps {
   onLogin: (userData: any) => void;
   isDarkMode: boolean;
+  onToggleTheme: () => void;
 }
 
-export const LoginForm = ({ onLogin, isDarkMode }: LoginFormProps) => {
+export const LoginForm = ({ onLogin, isDarkMode, onToggleTheme }: LoginFormProps) => {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -30,7 +32,6 @@ export const LoginForm = ({ onLogin, isDarkMode }: LoginFormProps) => {
 
   const theme = {
     ...getTheme(isDarkMode),
-    primary: '#3B82F6',
     primaryDark: '#2563EB',
     error: isDarkMode ? '#EF4444' : '#DC2626',
   };
@@ -64,15 +65,20 @@ export const LoginForm = ({ onLogin, isDarkMode }: LoginFormProps) => {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={styles.keyboardView}>
         
-        <View style={styles.content}>
+        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Switch theme" onPress={onToggleTheme}
+            style={{ alignSelf: 'flex-end', padding: 12, borderRadius: 24, backgroundColor: theme.surfaceAlt }}>
+            <Icon name={isDarkMode ? 'sun' : 'moon'} size={22} color={theme.text} />
+          </TouchableOpacity>
           {/* Logo/Header Section */}
           <View style={styles.header}>
-            <View style={[styles.logoContainer, { backgroundColor: theme.primary }]}>
-              <Image source={require('../assets/icon.png')} style={styles.logoImage} />
-            </View>
-            <Text style={[styles.title, { color: theme.text }]}>Responder Dispatch App</Text>
+            <Svg width={92} height={98} viewBox="0 0 88 96" accessibilityLabel="IroRescue">
+              <Path d="M44 4 L82 15 V39 Q82 75 44 92 Q6 75 6 39 V15 Z" fill="#0755DD" />
+              <Path d="M16 47 H31 L39 28 L49 63 L56 43 H72" fill="none" stroke="white" strokeWidth={5} strokeLinejoin="round" strokeLinecap="round" />
+            </Svg>
+            <Text style={[styles.title, { color: theme.text }]}>IroRescue</Text>
             <Text style={[styles.subtitle, { color: theme.textSecondary }]}>
-              Responder Login
+              Responder
             </Text>
           </View>
 
@@ -118,13 +124,6 @@ export const LoginForm = ({ onLogin, isDarkMode }: LoginFormProps) => {
               </View>
             </View>
 
-            {/* Forgot Password Link */}
-            <TouchableOpacity style={styles.forgotPassword}>
-              <Text style={[styles.forgotPasswordText, { color: theme.primary }]}>
-                Forgot Password?
-              </Text>
-            </TouchableOpacity>
-
             {/* Login Button */}
             <TouchableOpacity
               style={[styles.button, { backgroundColor: theme.primary }]}
@@ -139,10 +138,10 @@ export const LoginForm = ({ onLogin, isDarkMode }: LoginFormProps) => {
           {/* Footer */}
           <View style={styles.footer}>
             <Text style={[styles.footerText, { color: theme.textSecondary }]}>
-              © 2024 EARMS App
+              IroRescue · Responder
             </Text>
           </View>
-        </View>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -156,7 +155,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    flex: 1,
+    flexGrow: 1,
+    paddingVertical: 18,
     justifyContent: 'center',
     paddingHorizontal: 24,
   },
@@ -164,23 +164,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 40,
   },
-  logoContainer: {
-    width: 80,
-    height: 80,
-    borderRadius: 80,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 16,
-  },
-  logoImage: {
-    width: 80,
-    height: 80,
-    borderRadius: 80,
-    resizeMode: 'contain',
-  },
   title: {
-    fontSize: 24,
-    fontWeight: '700',
+    fontSize: 32,
+    fontWeight: '900',
+    marginTop: 14,
     marginBottom: 4,
   },
   subtitle: {

@@ -32,6 +32,7 @@ interface FullscreenMapScreenProps {
   onNextStatus: () => void;
   onOpenChat: () => void;
   markerKey?: string | null;
+  satellite: boolean;
   mapProvider: MapProvider;
   onMapProviderChange: (provider: MapProvider) => void;
   isMovingBearingEnabled: boolean;
@@ -52,6 +53,7 @@ export const FullscreenMapScreen: React.FC<FullscreenMapScreenProps> = ({
   onNextStatus,
   onOpenChat,
   markerKey,
+  satellite,
   mapProvider,
   onMapProviderChange,
   isMovingBearingEnabled,
@@ -95,6 +97,7 @@ export const FullscreenMapScreen: React.FC<FullscreenMapScreenProps> = ({
             onFollowingUserChange={onFollowingUserChange}
             markerKey={markerKey}
             mapHeight={mapHeight}
+            satellite={satellite}
             mapProvider={mapProvider}
             onMapProviderChange={onMapProviderChange}
           />
@@ -107,14 +110,14 @@ export const FullscreenMapScreen: React.FC<FullscreenMapScreenProps> = ({
           style={[styles.fullscreenActionButtons, { bottom: actionBarBottom }]}
           key={`fullscreen-buttons-${nextStatusButton.label}`}>
           <TouchableOpacity
-            style={[styles.actionButton, { backgroundColor: nextStatusButton.color }]}
+            style={[styles.actionButton, { backgroundColor: isDarkMode ? '#E85C00' : '#0755DD' }]}
             onPress={onNextStatus}>
             <Icon name={nextStatusButton.icon as any} size={20} color="#fff" />
             <Text style={styles.actionButtonText}>{nextStatusButton.label}</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[styles.actionButton, { backgroundColor: '#10B981' }]}
+            style={[styles.actionButton, { backgroundColor: '#17458A' }]}
             onPress={onOpenChat}>
             <Icon name="chat" size={20} color="#fff" />
             <Text style={styles.actionButtonText}>Chats</Text>

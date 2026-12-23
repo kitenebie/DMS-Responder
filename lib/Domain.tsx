@@ -35,7 +35,8 @@ export const subscribeNetworkMode = (listener: (mode: NetworkMode) => void) => {
   };
 };
 
-let lastCheck = 0;
+let checked = false;
+export const invalidateNetwork = () => { checked = false; };
 let checkInProgress: Promise<string> | null = null;
 
 const isReachable = async (baseUrl: string) => {
@@ -82,7 +83,7 @@ const offlineServicesReachable = async () => {
 export const getApiBaseUrl = () => {
   if (mode !== 'auto') return Promise.resolve(ip);
   if (checkInProgress) return checkInProgress;
-  if (Date.now() - lastCheck < 5000) return Promise.resolve(ip);
+  if (checked) return Promise.resolve(ip);
 
   checkInProgress = (async () => {
     if (await isReachable(ONLINE_API_URL)) {
@@ -95,7 +96,7 @@ export const getApiBaseUrl = () => {
       ip = ONLINE_API_URL;
       setNetworkMode('offline');
     }
-    lastCheck = Date.now();
+    checked = true;
     return ip;
   })().finally(() => {
     checkInProgress = null;

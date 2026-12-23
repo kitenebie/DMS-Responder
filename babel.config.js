@@ -1,6 +1,6 @@
 module.exports = function (api) {
   api.cache(true);
-  let plugins = [];
+  const plugins = ['@babel/plugin-transform-class-static-block'];
 
   plugins.push('react-native-worklets/plugin');
 

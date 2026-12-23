@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Incident as IncidentType } from '@/types';
 import MapScreen from './MapScreen';
+import { Icon } from './Icon';
 import GoogleMapScreen from './GoogleMapScreen';
 import { getNetworkMode, subscribeNetworkMode } from '../lib/Domain';
 
@@ -24,6 +25,7 @@ interface MapProps {
   incident: IncidentType | null;
   onToggleFullscreen: () => void;
   onRestoreSize: () => void;
+  onOptions?: () => void;
   onMapPress?: () => void;
   onMapRelease?: () => void;
   showFullscreenToggle?: boolean;
@@ -35,6 +37,7 @@ interface MapProps {
   onFollowingUserChange?: (following: boolean) => void;
   isActive?: boolean;
   markerKey?: string | null;
+  satellite?: boolean;
   mapProvider?: MapProvider;
   onMapProviderChange?: (provider: MapProvider) => void;
 }
@@ -80,6 +83,7 @@ export const Map: React.FC<MapProps> = ({
   isFullscreen,
   incident,
   onToggleFullscreen,
+  onOptions,
   onMapPress,
   onMapRelease,
   showFullscreenToggle,
@@ -87,14 +91,19 @@ export const Map: React.FC<MapProps> = ({
   containerStyle,
   isMovingBearingEnabled: isMovingBearingEnabledProp,
   onMovingBearingChange,
-  isFollowingUser,
-  onFollowingUserChange,
+  isFollowingUser: followingProp,
+  onFollowingUserChange: onFollowingChange,
   isActive = true,
   markerKey,
+  satellite,
   mapProvider: mapProviderProp,
   onMapProviderChange,
 }) => {
   const [isMovingBearingEnabledLocal, setIsMovingBearingEnabledLocal] = useState(false);
+  const [streetView, setStreetView] = useState(false);
+  const [localFollowing, setLocalFollowing] = useState(true);
+  const isFollowingUser = followingProp ?? localFollowing;
+  const onFollowingUserChange = onFollowingChange ?? setLocalFollowing;
   const [mapProviderLocal, setMapProviderLocal] = useState<MapProvider>('google');
   const [fallbackMessage, setFallbackMessage] = useState<string | null>(null);
   const [useOfflineMap, setUseOfflineMap] = useState(getNetworkMode() !== 'online');
@@ -104,67 +113,26 @@ export const Map: React.FC<MapProps> = ({
 
   useEffect(() => subscribeNetworkMode((mode) => setUseOfflineMap(mode !== 'online')), []);
 
-  const setMapProvider = (provider: MapProvider) => {
-    setMapProviderLocal(provider);
-    onMapProviderChange?.(provider);
-  };
+  const handleGoogleUnavailable = useCallback((reason: string) => {
+    setMapProviderLocal('maplibre');
+    onMapProviderChange?.('maplibre');
+    setFallbackMessage(reason);
+    setUseOfflineMap(getNetworkMode() !== 'online');
+  }, [onMapProviderChange]);
 
+  const controlColor = isDarkMode ? '#FFFFFF' : '#10233D';
+  const controlBackground = isDarkMode ? '#11243D' : '#FFFFFF';
   const resolvedMapHeight = mapHeight ?? (isFullscreen ? Dimensions.get('window').height : 600);
   const canRenderNativeMap = isMapLibreAvailable();
   const canRenderGoogleMap = !useOfflineMap && isGoogleMapsAvailable();
   const activeProvider = mapProvider === 'google' && canRenderGoogleMap ? 'google' : 'maplibre';
 
-  const selectProvider = (provider: MapProvider) => {
-    setMapProvider(provider);
-    setFallbackMessage(null);
-    setUseOfflineMap(getNetworkMode() !== 'online');
-  };
+  useEffect(() => {
+    if (mapProvider === 'google') setFallbackMessage(null);
+  }, [mapProvider]);
 
   return (
     <View style={[styles.mapLayout, containerStyle]}>
-      {!isFullscreen && (
-        <View style={styles.providerSwitcher}>
-          <Text style={[styles.providerLabel, isDarkMode && styles.providerLabelDark]}>
-            Map engine
-          </Text>
-          <View style={[styles.providerButtons, isDarkMode && styles.providerButtonsDark]}>
-            <TouchableOpacity
-              accessibilityRole="button"
-              disabled={!canRenderGoogleMap}
-              onPress={() => canRenderGoogleMap && selectProvider('google')}
-              style={[
-                styles.providerButton,
-                activeProvider === 'google' && styles.providerButtonActive,
-                !canRenderGoogleMap && styles.providerButtonDisabled,
-              ]}>
-              <Text
-                style={[
-                  styles.providerButtonText,
-                  activeProvider === 'google' && styles.providerButtonTextActive,
-                ]}>
-                Google
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              accessibilityRole="button"
-              disabled={!canRenderNativeMap}
-              onPress={() => canRenderNativeMap && selectProvider('maplibre')}
-              style={[
-                styles.providerButton,
-                activeProvider === 'maplibre' && styles.providerButtonActive,
-                !canRenderNativeMap && styles.providerButtonDisabled,
-              ]}>
-              <Text
-                style={[
-                  styles.providerButtonText,
-                  activeProvider === 'maplibre' && styles.providerButtonTextActive,
-                ]}>
-                MapLibre
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      )}
       <View
         style={[
           styles.mapContainer,
@@ -174,36 +142,20 @@ export const Map: React.FC<MapProps> = ({
             borderRadius: isFullscreen ? 0 : 12,
           },
         ]}>
-        {/* Map Grid Overlay */}
-        <View style={styles.mapGrid} />
-
-        {/* SVG Roads Layer */}
-        <View style={styles.mapRoads}>
-          <View style={StyleSheet.absoluteFillObject}>
-            <View className="h-full w-full">
-              <View className="flex-1 items-center justify-center">{/* Main roads */}</View>
-            </View>
-          </View>
-        </View>
-
         {activeProvider === 'google' ? (
           <View style={[styles.mapScreenWrapper, { opacity: 1 }]}>
             <GoogleMapScreen
+              markerKey={markerKey}
+              satellite={satellite}
               onMapPress={onMapPress}
               onMapRelease={onMapRelease}
               isDarkMode={isDarkMode}
               incident={incident}
-              isFullscreen={isFullscreen}
-              onToggleFullscreen={onToggleFullscreen}
-              showFullscreenToggle={showFullscreenToggle}
               isActive={isActive}
               isFollowingUser={isFollowingUser}
               onFollowingUserChange={onFollowingUserChange}
-              onGoogleMapUnavailable={(reason) => {
-                setMapProvider('maplibre');
-                setFallbackMessage(reason);
-                setUseOfflineMap(getNetworkMode() !== 'online');
-              }}
+              onStreetViewChange={setStreetView}
+              onGoogleMapUnavailable={handleGoogleUnavailable}
             />
           </View>
         ) : canRenderNativeMap ? (
@@ -214,8 +166,6 @@ export const Map: React.FC<MapProps> = ({
               isDarkMode={isDarkMode}
               incident={incident}
               isFullscreen={isFullscreen}
-              onToggleFullscreen={onToggleFullscreen}
-              showFullscreenToggle={showFullscreenToggle}
               isMovingBearingEnabled={isMovingBearingEnabled}
               onMovingBearingChange={setIsMovingBearingEnabled}
               isFollowingUser={isFollowingUser}
@@ -246,6 +196,30 @@ export const Map: React.FC<MapProps> = ({
           </View>
         )}
 
+        {!(activeProvider === 'google' && streetView) && (
+        <View pointerEvents="box-none" style={styles.mapControls}>
+          {onOptions && (
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Map options" onPress={onOptions}
+              style={[styles.mapControl, { backgroundColor: controlBackground }]}>
+              <Icon name="layers" size={20} color={controlColor} />
+            </TouchableOpacity>
+          )}
+          {showFullscreenToggle !== false && (
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={isFullscreen ? 'Exit full screen' : 'Full screen'}
+              onPress={onToggleFullscreen} style={[styles.mapControl, { backgroundColor: controlBackground }]}>
+              <Icon name={isFullscreen ? 'fullscreen-exit' : 'fullscreen'} size={20} color={controlColor} />
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Follow location" accessibilityState={{ selected: isFollowingUser }}
+            onPress={() => {
+              if (isFollowingUser && isMovingBearingEnabled) setIsMovingBearingEnabled(false);
+              onFollowingUserChange(!isFollowingUser);
+            }}
+            style={[styles.mapControl, { backgroundColor: isFollowingUser ? isDarkMode ? '#E85C00' : '#0755DD' : controlBackground }]}>
+            <Icon name="my-location" size={20} color={isFollowingUser ? '#FFFFFF' : controlColor} />
+          </TouchableOpacity>
+        </View>
+        )}
         {fallbackMessage && (
           <View style={styles.fallbackNotice} pointerEvents="none">
             <Text style={styles.fallbackNoticeText}>{fallbackMessage}</Text>
@@ -257,6 +231,10 @@ export const Map: React.FC<MapProps> = ({
 };
 
 const styles = StyleSheet.create({
+  mapControls: { position: 'absolute', right: 16, bottom: 30, zIndex: 30, gap: 10 },
+  mapControl: {
+    width: 46, height: 46, alignItems: 'center', justifyContent: 'center', borderRadius: 14, elevation: 4,
+  },
   mapLayout: {
     width: '100%',
   },
@@ -341,71 +319,9 @@ const styles = StyleSheet.create({
   noIncidentText: {
     fontSize: 16,
   },
-  mapControls: {
-    position: 'absolute',
-    bottom: 16,
-    right: 16,
-    flexDirection: 'column',
-    gap: 8,
-  },
-  mapControlButton: {
-    width: 45,
-    height: 45,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   mapScreenWrapper: {
     position: 'absolute',
     inset: 0,
-  },
-  providerSwitcher: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 10,
-    paddingHorizontal: 4,
-  },
-  providerLabel: {
-    color: '#334155',
-    fontSize: 12,
-    fontWeight: '800',
-    marginBottom: 0,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-  },
-  providerLabelDark: {
-    color: '#CBD5E1',
-  },
-  providerButtons: {
-    flexDirection: 'row',
-    backgroundColor: 'rgba(255,255,255,0.96)',
-    borderRadius: 14,
-    padding: 3,
-    elevation: 4,
-  },
-  providerButtonsDark: {
-    backgroundColor: 'rgba(15,23,42,0.96)',
-  },
-  providerButton: {
-    overflow: 'hidden',
-    paddingHorizontal: 13,
-    paddingVertical: 9,
-    borderRadius: 11,
-  },
-  providerButtonActive: {
-    backgroundColor: '#2563EB',
-  },
-  providerButtonText: {
-    color: '#475569',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  providerButtonTextActive: {
-    color: '#fff',
-  },
-  providerButtonDisabled: {
-    opacity: 0.45,
   },
   fallbackNotice: {
     position: 'absolute',

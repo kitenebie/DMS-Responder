@@ -11,7 +11,7 @@ interface IncidentDetailsProps {
   isDarkMode: boolean;
 }
 
-export const IncidentDetails: React.FC<IncidentDetailsProps> = ({
+export const IncidentDetails: React.FC<IncidentDetailsProps> = React.memo(({
   incident,
   responderName = DEFAULT_CONFIG.responder_name,
   isDarkMode,
@@ -19,37 +19,28 @@ export const IncidentDetails: React.FC<IncidentDetailsProps> = ({
   const theme = getTheme(isDarkMode);
   return (
     <View style={[styles.container, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-      <View style={styles.header}>
-        <Icon name="document" size={20} color="#60A5FA" />
-        <Text style={[styles.title, { color: theme.text }]}>Active</Text>
-      </View>
-
-      <View style={styles.grid}>
-        <View style={[styles.gridItem, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
-          <Text style={[styles.label, { color: theme.textSecondary }]}>Incident ID</Text>
-          <Text style={[styles.value, { color: theme.text }]}>{incident.id}</Text>
-        </View>
-
-        <View style={[styles.gridItem, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
-          <Text style={[styles.label, { color: theme.textSecondary }]}>Type</Text>
-          <Text style={[styles.value, { color: theme.text }]}>{incident.type}</Text>
-        </View>
-
-        <View style={[styles.gridItem, styles.fullWidth, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
-          <Text style={[styles.label, { color: theme.textSecondary }]}>Location</Text>
-          <Text style={[styles.value, { color: theme.text }]}>{incident.location}</Text>
-        </View>
-
-        <View style={[styles.gridItem, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}>
-          <Text style={[styles.label, { color: theme.textSecondary }]}>Time Reported</Text>
-          <Text style={[styles.value, { color: theme.text }]}>
-            {incident.timeReported ? formatTime(incident.timeReported) : 'N/A'}
-          </Text>
+      <Text style={{ fontSize: 21, fontWeight: '800', color: theme.text }}>Incident details</Text>
+      <View style={{ flexDirection: 'row', gap: 12, alignItems: 'center', marginVertical: 14 }}>
+        <Icon name={incident.icon || 'warning'} size={29} color={theme.text} />
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: theme.textSecondary }}>#{incident.id}</Text>
+          <Text style={{ color: theme.text, fontSize: 19, fontWeight: '800' }}>{incident.type}</Text>
         </View>
       </View>
+      {([
+        ['location', 'Location', incident.location],
+        ['clock', 'Reported', incident.timeReported ? formatTime(incident.timeReported) : 'N/A'],
+        ['document', 'Note', incident.description],
+      ] as const).map(([icon, label, value]) => value ? (
+        <View key={label} style={{ flexDirection: 'row', gap: 8, paddingVertical: 13, borderTopWidth: 1, borderColor: theme.border }}>
+          <Icon name={icon} color={theme.textSecondary} size={18} />
+          <Text style={{ width: 77, color: theme.textSecondary }}>{label}</Text>
+          <Text style={{ flex: 1, color: theme.text, fontWeight: '600' }}>{value}</Text>
+        </View>
+      ) : null)}
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   container: {
@@ -58,40 +49,5 @@ const styles = StyleSheet.create({
     padding: 16,
     borderWidth: 1,
     borderColor: '#334155',
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 16,
-  },
-  title: {
-    color: '#F8FAFC',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  grid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  gridItem: {
-    width: '47%',
-    borderRadius: 8,
-    padding: 12,
-    borderWidth: 1,
-  },
-  fullWidth: {
-    width: '100%',
-  },
-  label: {
-    color: '#94A3B8',
-    fontSize: 11,
-    marginBottom: 4,
-  },
-  value: {
-    color: '#F8FAFC',
-    fontSize: 13,
-    fontWeight: '500',
   },
 });

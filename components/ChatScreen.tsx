@@ -30,6 +30,7 @@ interface ChatScreenProps {
   onChangeChatTab?: (tab: 'dispatcher' | 'citizen') => void;
   onTypingChange?: (isTyping: boolean) => void;
   peerIsTyping?: boolean;
+  unreadTabs?: Partial<Record<'dispatcher' | 'citizen', boolean>>;
   typingTabs?: Partial<Record<'dispatcher' | 'citizen', boolean>>;
   typingLabel?: string;
   title?: string;
@@ -47,6 +48,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onChangeChatTab,
   onTypingChange,
   peerIsTyping = false,
+  unreadTabs = {},
   typingTabs = {},
   typingLabel,
   title,
@@ -212,15 +214,15 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
             { backgroundColor: theme.surface, borderBottomColor: theme.border },
           ]}>
           <TouchableOpacity onPress={onBack} style={styles.backButton}>
-            <Icon name="close" size={24} color={theme.text} />
+            <Icon name="chevron-left" size={24} color={theme.text} />
           </TouchableOpacity>
-          <View style={styles.headerCenter}>
-            <View style={[styles.avatar, { backgroundColor: '#2563EB' }]}>
+          <View style={[styles.headerCenter, { flex: 1, marginHorizontal: 10 }]}>
+            <View style={[styles.avatar, { backgroundColor: theme.primary }]}>
               <Icon name="chat" size={22} color="#fff" />
             </View>
-            <View>
-              <Text style={[styles.headerTitle, { color: theme.text }]}>{headerTitle}</Text>
-              <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>
+            <View style={{ flexShrink: 1 }}>
+              <Text numberOfLines={1} style={[styles.headerTitle, { color: theme.text }]}>{headerTitle}</Text>
+              <Text numberOfLines={1} style={[styles.headerSubtitle, { color: theme.textSecondary }]}>
                 {headerSubtitle}
               </Text>
             </View>
@@ -238,21 +240,21 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                   <TouchableOpacity
                     key={tab.key}
                     onPress={() => onChangeChatTab?.(tab.key)}
-                    style={[styles.tabButton, isActive && styles.tabButtonActive]}
-                    accessibilityLabel={isTyping ? `${tab.label}, typing` : tab.label}>
+                    style={[styles.tabButton, isActive && { backgroundColor: theme.primary }]}
+                    accessibilityLabel={unreadTabs[tab.key] ? tab.label + ", unread messages" : isTyping ? `${tab.label}, typing` : tab.label}>
                     <View style={styles.tabContent}>
                       <Text
                         style={[
                           styles.tabText,
                           { color: isActive ? '#FFFFFF' : theme.textSecondary },
                         ]}>
-                        {tab.label}
+                        {tab.label}{unreadTabs[tab.key] ? ' •' : ''}
                       </Text>
                       {isTyping ? (
                         <View style={styles.tabTypingBadge} accessibilityLabel={`${tab.label} is typing`}>
-                          <View style={[styles.tabTypingDot, { backgroundColor: isActive ? '#FFFFFF' : '#2563EB' }]} />
-                          <View style={[styles.tabTypingDot, { backgroundColor: isActive ? '#FFFFFF' : '#2563EB' }]} />
-                          <View style={[styles.tabTypingDot, { backgroundColor: isActive ? '#FFFFFF' : '#2563EB' }]} />
+                          <View style={[styles.tabTypingDot, { backgroundColor: isActive ? '#FFFFFF' : theme.primary }]} />
+                          <View style={[styles.tabTypingDot, { backgroundColor: isActive ? '#FFFFFF' : theme.primary }]} />
+                          <View style={[styles.tabTypingDot, { backgroundColor: isActive ? '#FFFFFF' : theme.primary }]} />
                         </View>
                       ) : null}
                     </View>
@@ -283,7 +285,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                     styles.messageBubble,
                     msg.isUser ? styles.bubbleUser : styles.bubbleOther,
                     {
-                      backgroundColor: msg.isUser ? '#2563EB' : theme.surfaceAlt,
+                      backgroundColor: msg.isUser ? theme.primary : theme.surfaceAlt,
                     },
                   ]}>
                   {!msg.isUser && (
@@ -291,7 +293,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                       {senderRoleLabel ? `${msg.sender} - ${senderRoleLabel}` : msg.sender}
                     </Text>
                   )}
-                  <Text style={[styles.messageText, { color: theme.text }]}>{msg.message}</Text>
+                  <Text style={[styles.messageText, { color: msg.isUser ? '#FFFFFF' : theme.text }]}>{msg.message}</Text>
                   {msg.image && (
                     <TouchableOpacity
                       onPress={() => setPreviewImage(msg.image ?? null)}
@@ -397,7 +399,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
               />
               <TouchableOpacity
                 onPress={handleSend}
-                style={[styles.sendButton, (!canSend || isSending) && styles.sendButtonDisabled]}
+                style={[styles.sendButton, { backgroundColor: theme.primary }, (!canSend || isSending) && styles.sendButtonDisabled]}
                 disabled={!canSend || isSending}>
                 <Icon name="send" size={20} color="#fff" />
               </TouchableOpacity>
@@ -426,11 +428,11 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
           <View style={[styles.attachSheet, { backgroundColor: theme.surface }]}>
             <TouchableOpacity style={styles.attachOption} onPress={handleTakePhoto}>
               <Icon name="camera" size={18} color={theme.text} />
-              <Text style={[styles.attachOptionText, { color: theme.text }]}>Take Photo</Text>
+              <Text style={[styles.attachOptionText, { color: theme.text }]}>Take photo</Text>
             </TouchableOpacity>
             <TouchableOpacity style={styles.attachOption} onPress={handlePickImage}>
               <Icon name="document" size={18} color={theme.text} />
-              <Text style={[styles.attachOptionText, { color: theme.text }]}>Upload Photo</Text>
+              <Text style={[styles.attachOptionText, { color: theme.text }]}>Upload photo</Text>
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
@@ -467,7 +469,6 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#1E293B',
   },
   header: {
     flexDirection: 'row',
@@ -736,9 +737,6 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
     paddingVertical: 8,
-  },
-  tabButtonActive: {
-    backgroundColor: '#2563EB',
   },
   tabText: {
     fontWeight: '700',

@@ -1,16 +1,16 @@
 import React, { useState, useCallback } from 'react';
 import {
+  Image,
   View,
   Text,
   TouchableOpacity,
   StyleSheet,
-  Image,
   ScrollView,
   StatusBar,
-  Dimensions,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { Icon } from './Icon';
 import { getTheme } from '../src/utils';
 
@@ -24,14 +24,12 @@ export const MARKER_OPTIONS = [
   { key: 'ThreeWheeler', label: 'Three Wheeler', image: require('../assets/markers/threeWheeler.png') },
 ] as const;
 
+export const getMarkerImage = (key?: string | null): number | undefined =>
+  MARKER_OPTIONS.find(marker => marker.key === key)?.image;
+
 export type MarkerKey = (typeof MARKER_OPTIONS)[number]['key'];
 
 export const ASYNC_STORAGE_MARKER_KEY = 'selectedMarkerKey';
-
-export const getMarkerImage = (key: string | null | undefined) => {
-  const found = MARKER_OPTIONS.find((m) => m.key === key);
-  return found?.image ?? require('../assets/markers/man.png');
-};
 
 interface Props {
   isDarkMode: boolean;
@@ -41,10 +39,6 @@ interface Props {
   onBack?: () => void;
 }
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const CARD_GAP = 12;
-const CARD_WIDTH = (SCREEN_WIDTH - 32 - CARD_GAP) / 2;
-
 export const MarkerSelectScreen: React.FC<Props> = ({
   isDarkMode,
   onSave,
@@ -53,8 +47,8 @@ export const MarkerSelectScreen: React.FC<Props> = ({
   onBack,
 }) => {
   const insets = useSafeAreaInsets();
-  const [selected, setSelected] = useState<MarkerKey>(
-    (initialMarker as MarkerKey) ?? 'car'
+  const [selected, setSelected] = useState<MarkerKey | null>(
+    MARKER_OPTIONS.find(marker => marker.key === initialMarker)?.key ?? null
   );
   const [saving, setSaving] = useState(false);
 
@@ -62,11 +56,12 @@ export const MarkerSelectScreen: React.FC<Props> = ({
   const theme = {
     ...baseTheme,
     bg: baseTheme.background,
-    accent: '#2563EB',
+    accent: isDarkMode ? '#38D9FF' : baseTheme.primary,
     accentLight: isDarkMode ? 'rgba(37,99,235,0.18)' : 'rgba(37,99,235,0.10)',
   };
 
   const handleSave = useCallback(async () => {
+    if (!selected) return;
     setSaving(true);
     try {
       await AsyncStorage.setItem(ASYNC_STORAGE_MARKER_KEY, selected);
@@ -93,9 +88,9 @@ export const MarkerSelectScreen: React.FC<Props> = ({
           <View style={styles.backBtn} />
         )}
         <View style={styles.headerCenter}>
-          <Text style={[styles.headerTitle, { color: theme.text }]}>Select Map Marker</Text>
+          <Text style={[styles.headerTitle, { color: theme.text }]}>Choose unit</Text>
           <Text style={[styles.headerSub, { color: theme.textSecondary }]}>
-            Choose your icon on the live map
+            Select your response mode
           </Text>
         </View>
         <View style={styles.backBtn} />
@@ -105,14 +100,6 @@ export const MarkerSelectScreen: React.FC<Props> = ({
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}>
 
-        {/* Info banner */}
-        <View style={[styles.infoBanner, { backgroundColor: theme.accentLight, borderColor: theme.accent + '40' }]}>
-          <Text style={[styles.infoEmoji]}>🚨</Text>
-          <Text style={[styles.infoText, { color: theme.textSecondary }]}>
-            Your selected marker will appear on the live map.
-          </Text>
-        </View>
-
         {/* Grid */}
         <View style={styles.grid}>
           {MARKER_OPTIONS.map((marker) => {
@@ -120,33 +107,23 @@ export const MarkerSelectScreen: React.FC<Props> = ({
             return (
               <TouchableOpacity
                 key={marker.key}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: isSelected }}
                 activeOpacity={0.8}
                 onPress={() => setSelected(marker.key)}
                 style={[
                   styles.card,
                   {
-                    width: CARD_WIDTH,
+                    width: '100%',
                     backgroundColor: isSelected ? theme.accentLight : theme.surface,
                     borderColor: isSelected ? theme.accent : theme.border,
-                    shadowColor: isSelected ? theme.accent : '#000',
                   },
                 ]}>
-                {/* Selected ring */}
-                {isSelected && (
-                  <View style={[styles.selectedBadge, { backgroundColor: theme.accent }]}>
-                    <Text style={styles.selectedBadgeText}>✓</Text>
-                  </View>
-                )}
-
                 <View style={[
                   styles.imageContainer,
                   { backgroundColor: isSelected ? theme.accentLight : theme.surfaceAlt },
                 ]}>
-                  <Image
-                    source={marker.image}
-                    style={styles.markerImage}
-                    resizeMode="contain"
-                  />
+                  <Image source={marker.image} resizeMode="contain" style={{ width: 32, height: 32 }} />
                 </View>
 
                 <Text style={[
@@ -160,7 +137,9 @@ export const MarkerSelectScreen: React.FC<Props> = ({
                 </Text>
 
                 {isSelected && (
-                  <Text style={[styles.cardSub, { color: theme.accent }]}>Selected</Text>
+                  <View style={[styles.selectedBadge, { backgroundColor: theme.accent }]}>
+                    <MaterialCommunityIcons name="check" size={16} color="#fff" />
+                  </View>
                 )}
               </TouchableOpacity>
             );
@@ -179,12 +158,12 @@ export const MarkerSelectScreen: React.FC<Props> = ({
           },
         ]}>
         <TouchableOpacity
-          style={[styles.saveBtn, saving && styles.saveBtnDisabled]}
+          style={[styles.saveBtn, { backgroundColor: theme.primary }, (saving || !selected) && styles.saveBtnDisabled]}
           onPress={handleSave}
           activeOpacity={0.85}
-          disabled={saving}>
+          disabled={saving || !selected}>
           <Text style={styles.saveBtnText}>
-            {saving ? 'Saving...' : 'Save & Continue'}
+            {saving ? 'Saving...' : 'Save selection'}
           </Text>
         </TouchableOpacity>
       </View>
@@ -206,14 +185,14 @@ const styles = StyleSheet.create({
   },
   headerCenter: {
     flex: 1,
-    alignItems: 'center',
+    alignItems: 'flex-start',
   },
   headerTitle: {
-    fontSize: 18,
+    fontSize: 25,
     fontWeight: '800',
   },
   headerSub: {
-    fontSize: 12,
+    fontSize: 14,
     marginTop: 2,
   },
   backBtn: {
@@ -230,74 +209,37 @@ const styles = StyleSheet.create({
     gap: 16,
     paddingBottom: 24,
   },
-  infoBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    borderRadius: 14,
-    borderWidth: 1,
-    padding: 14,
-  },
-  infoEmoji: {
-    fontSize: 20,
-  },
-  infoText: {
-    flex: 1,
-    fontSize: 13,
-    lineHeight: 19,
-  },
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: CARD_GAP,
+    gap: 8,
   },
   card: {
-    borderRadius: 20,
-    borderWidth: 2,
-    padding: 16,
+    flexDirection: 'row',
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
     alignItems: 'center',
     gap: 10,
-    shadowOpacity: 0.12,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
-    position: 'relative',
   },
   selectedBadge: {
-    position: 'absolute',
-    top: 10,
-    right: 10,
+    marginLeft: 'auto',
     width: 22,
     height: 22,
     borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  selectedBadgeText: {
-    color: '#fff',
-    fontSize: 11,
-    fontWeight: '800',
-  },
   imageContainer: {
-    width: 80,
-    height: 80,
+    width: 36,
+    height: 36,
     borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  markerImage: {
-    width: 60,
-    height: 60,
-  },
   cardLabel: {
-    fontSize: 13,
+    fontSize: 16,
     textAlign: 'center',
-  },
-  cardSub: {
-    fontSize: 11,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
   },
   footer: {
     padding: 16,

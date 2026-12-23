@@ -5,12 +5,14 @@ import { Icon } from './Icon';
 interface ActionBarProps {
   onOpenChat: () => void;
   onOpenHistory: () => void;
+  hasUnread?: boolean;
   hasChatPeerTyping?: boolean;
 }
 
 export const ActionBar: React.FC<ActionBarProps> = ({
   onOpenChat,
   onOpenHistory,
+  hasUnread = false,
   hasChatPeerTyping = false,
 }) => {
   return (
@@ -18,7 +20,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
       <TouchableOpacity
         onPress={onOpenChat}
         style={styles.chatButton}
-        accessibilityLabel={hasChatPeerTyping ? 'Open Chat, a chat participant is typing' : 'Open Chat'}
+        accessibilityLabel={hasUnread ? 'Chat, unread messages' : hasChatPeerTyping ? 'Open Chat, a chat participant is typing' : 'Open Chat'}
       >
         <Icon name="chat" size={18} color="#fff" />
         {hasChatPeerTyping ? (
@@ -28,7 +30,7 @@ export const ActionBar: React.FC<ActionBarProps> = ({
             <View style={styles.typingDot} />
           </View>
         ) : null}
-        <Text style={styles.buttonText}>Open Chat</Text>
+        <Text style={styles.buttonText}>{hasUnread ? 'Chat • New' : 'Open Chat'}</Text>
       </TouchableOpacity>
 
       <TouchableOpacity onPress={onOpenHistory} style={styles.historyButton}>

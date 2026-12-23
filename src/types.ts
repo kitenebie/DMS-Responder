@@ -76,6 +76,7 @@ export interface ChatMessage {
 }
 
 export interface Theme {
+  primary: string;
   background: string;
   surface: string;
   surfaceAlt: string;

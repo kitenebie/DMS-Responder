@@ -16,24 +16,26 @@ import { HistoryFilter, HistoricalIncident } from '@/types';
 import { formatDate, formatTime, getTheme } from '@/utils';
 import {
   fetchHistoricalIncidents,
-  STATUS_COLORS,
   STATUS_FLOW,
   HISTORY_PAGE_SIZE,
 } from '@/mockData';
 import { Icon } from './Icon';
 
 interface HistoryScreenProps {
+  revision: number;
   onBack: () => void;
   onOpenChat: (incidentId: string) => Promise<void> | void;
   isDarkMode: boolean;
 }
 
 export const HistoryScreen: React.FC<HistoryScreenProps> = ({
+  revision,
   onBack,
   onOpenChat,
   isDarkMode,
 }) => {
   const [searchText, setSearchText] = useState('');
+  const [picker, setPicker] = useState<keyof HistoryFilter | null>(null);
   const [filter, setFilter] = useState<HistoryFilter>({ type: 'all', status: 'all' });
   const [incidents, setIncidents] = useState<HistoricalIncident[]>([]);
   const [loading, setLoading] = useState(false);
@@ -138,23 +140,23 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
 
   useEffect(() => {
     void loadInitialHistory();
-  }, [loadInitialHistory]);
+  }, [loadInitialHistory, revision]);
 
   const incidentTypes = useMemo(() => {
     return [...new Set(incidents.map((incident) => incident.type))];
   }, [incidents]);
 
   const filteredIncidents = useMemo(() => {
-    let result = [...incidents];
+    let result = incidents;
 
     if (searchText) {
       const search = searchText.toLowerCase();
       result = result.filter(
         (incident) =>
-          incident.id.toLowerCase().includes(search) ||
+          String(incident.id).toLowerCase().includes(search) ||
           incident.type.toLowerCase().includes(search) ||
           incident.location.toLowerCase().includes(search) ||
-          incident.description.toLowerCase().includes(search)
+          (incident.description ?? '').toLowerCase().includes(search)
       );
     }
 
@@ -209,57 +211,41 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
     );
   };
 
-  const renderIncident = ({ item: incident }: { item: HistoricalIncident }) => (
-    <View
-      style={[
-        styles.incidentCard,
-        { backgroundColor: theme.surface, borderColor: theme.border },
-      ]}>
-      <View style={styles.incidentHeader}>
-        <View>
-          <Text style={[styles.incidentId, { color: theme.text }]}>{incident.id}</Text>
-          <Text style={[styles.incidentType, { color: theme.textSecondary }]}>
-            {incident.type}
-          </Text>
-        </View>
-        <View style={styles.incidentHeaderRight}>
-          <View
-            style={[
-              styles.statusBadge,
-              { backgroundColor: STATUS_COLORS[incident.status] },
-            ]}>
-            <Text style={styles.statusText}>{incident.status}</Text>
-          </View>
-          <TouchableOpacity
-            onPress={() => void onOpenChat(String(incident.id))}
-            style={[styles.chatButton, { borderColor: theme.border }]}>
-            <Icon name="chat" size={14} color={theme.text} />
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const renderIncident = ({ item: incident, index }: { item: HistoricalIncident; index: number }) => {
+    const day = formatDate(incident.timeReported);
+    const first = index === 0 || day !== formatDate(filteredIncidents[index - 1].timeReported);
+    const expanded = expandedIds.includes(String(incident.id));
+    const done = ['Completed', 'Cleared'].includes(incident.status);
+    const badge = done ? '#08774D' : ['Pending', 'Ongoing', 'Arrived'].includes(incident.status) ? '#1654C4' : '#B4233A';
+    return (
+      <View>
+        {first && <Text style={{ color: theme.textSecondary, fontSize: 15, fontWeight: '700', marginBottom: 10 }}>
+          {day === formatDate(today.toISOString()) ? 'Today' : day === formatDate(yesterday.toISOString()) ? 'Yesterday' : day}
+        </Text>}
+        <View style={[styles.incidentCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+          <TouchableOpacity accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => toggleExpanded(String(incident.id))}
+            style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+            <Icon name={incident.type === 'SOS' ? 'warning' : 'document'} size={22} color={incident.type === 'SOS' ? '#F04454' : theme.text} />
+            <View style={{ flex: 1, gap: 5 }}>
+              <Text numberOfLines={expanded ? undefined : 2} style={{ color: theme.text, fontSize: 16, fontWeight: '800' }}>{incident.type}</Text>
+              <Text style={{ color: theme.textSecondary }} numberOfLines={expanded ? undefined : 1}>{incident.location}</Text>
+              <Text style={{ color: theme.textSecondary, fontSize: 12 }}>{formatTime(incident.timeReported)} · #{incident.id}</Text>
+            </View>
+            <View style={[styles.statusBadge, { backgroundColor: badge }]}>
+              <Text style={styles.statusText}>{incident.status}</Text>
+            </View>
+            <Icon name="chevron-right" size={17} color={theme.textSecondary} />
           </TouchableOpacity>
-        </View>
-      </View>
-      <View style={styles.incidentRow}>
-        <Icon name="location" size={14} color={theme.textSecondary} />
-        <Text style={[styles.incidentLocation, { color: theme.textSecondary }]}>
-          {incident.location}
-        </Text>
-      </View>
-      <Text style={[styles.incidentTime, { color: theme.textSecondary }]}>
-        {formatDate(incident.timeReported)} at {formatTime(incident.timeReported)}
-      </Text>
-      <Text style={[styles.incidentDescription, { color: theme.textSecondary }]}>
-        {incident.description}
-      </Text>
-
-      <TouchableOpacity
-        onPress={() => toggleExpanded(String(incident.id))}
-        style={[styles.expandButton, { borderColor: theme.border }]}>
-        <Text style={[styles.expandButtonText, { color: theme.text }]}>
-          {expandedIds.includes(String(incident.id)) ? 'Hide details' : 'Show details'}
-        </Text>
-      </TouchableOpacity>
-
-      {expandedIds.includes(String(incident.id)) && (
-        <View style={[styles.expandedSection, { borderTopColor: theme.border }]}>
+          {expanded && (
+            <View style={[styles.expandedSection, { borderTopColor: theme.border }]}>
+              {!!incident.description && <Text style={[styles.expandedValue, { color: theme.text }]}>{incident.description}</Text>}
+              <TouchableOpacity onPress={() => void onOpenChat(String(incident.id))}
+                style={{ borderRadius: 12, padding: 13, backgroundColor: theme.primary, marginVertical: 12 }}>
+                <Text style={{ textAlign: 'center', color: 'white', fontWeight: '700' }}>View chat</Text>
+              </TouchableOpacity>
           <Text style={[styles.expandedLabel, { color: theme.textSecondary }]}>
             Time Completed
           </Text>
@@ -292,10 +278,12 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           ) : (
             <Text style={[styles.expandedValue, { color: theme.text }]}>None</Text>
           )}
+            </View>
+          )}
         </View>
-      )}
-    </View>
-  );
+      </View>
+    );
+  };
 
   return (
     <SafeAreaView
@@ -314,10 +302,10 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           onPress={onBack}
           hitSlop={8}
           style={[styles.backButton, { backgroundColor: theme.surfaceAlt }]}>
-          <Icon name="close" size={24} color={theme.text} />
+          <Icon name="chevron-left" size={24} color={theme.text} />
         </TouchableOpacity>
         <View style={styles.headerCenter}>
-          <View style={[styles.avatar, { backgroundColor: '#3B82F6' }]}>
+          <View style={[styles.avatar, { backgroundColor: theme.primary }]}>
             <Icon name="history" size={22} color="#fff" />
           </View>
           <View>
@@ -347,68 +335,33 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
           />
         </View>
 
-        <View style={styles.filterRow}>
-          <View style={styles.filterWrapper}>
-            <Text style={[styles.filterLabel, { color: theme.textSecondary }]}>Type</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.pickerContainer}>
-              {['all', ...incidentTypes].map((type) => (
-                <TouchableOpacity
-                  key={type}
-                  onPress={() => setFilter({ ...filter, type })}
-                  style={[
-                    styles.pickerItem,
-                    { backgroundColor: theme.surfaceAlt },
-                    filter.type === type && styles.pickerItemActive,
-                  ]}>
-                  <Text
-                    style={[
-                      styles.pickerText,
-                      { color: theme.textSecondary },
-                      filter.type === type && styles.pickerTextActive,
-                    ]}>
-                    {type === 'all' ? 'All' : type}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          {(['type', 'status'] as const).map(key => (
+            <TouchableOpacity key={key} accessibilityRole="button" accessibilityState={{ expanded: picker === key }}
+              onPress={() => setPicker(picker === key ? null : key)}
+              style={{ padding: 12, borderRadius: 12, flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: theme.surfaceAlt }}>
+              <Text numberOfLines={1} style={{ flex: 1, color: theme.text, fontWeight: '700' }}>
+                {filter[key] === 'all' ? key === 'type' ? 'Type' : 'Status' : filter[key]}
+              </Text>
+              <Icon name="chevron-right" size={16} color={theme.text} />
+            </TouchableOpacity>
+          ))}
         </View>
-
-        <View style={styles.filterRow}>
-          <View style={styles.filterWrapper}>
-            <Text style={[styles.filterLabel, { color: theme.textSecondary }]}>Status</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.pickerContainer}>
-              {['all', ...STATUS_FLOW].map((status) => (
-                <TouchableOpacity
-                  key={status}
-                  onPress={() => setFilter({ ...filter, status })}
-                  style={[
-                    styles.pickerItem,
-                    { backgroundColor: theme.surfaceAlt },
-                    filter.status === status && styles.pickerItemActive,
-                  ]}>
-                  <Text
-                    style={[
-                      styles.pickerText,
-                      { color: theme.textSecondary },
-                      filter.status === status && styles.pickerTextActive,
-                    ]}>
-                    {status === 'all' ? 'All' : status}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-          </View>
-        </View>
+        {picker && (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pickerContainer}>
+            {['all', ...(picker === 'type' ? incidentTypes : Array.from(new Set([...STATUS_FLOW, ...incidents.map(i => i.status)])))].map(value => (
+              <TouchableOpacity key={value} onPress={() => { setFilter({ ...filter, [picker]: value }); setPicker(null); }}
+                style={[styles.pickerItem, { backgroundColor: filter[picker] === value ? theme.primary : theme.surfaceAlt }]}>
+                <Text style={{ color: filter[picker] === value ? 'white' : theme.text }}>{value === 'all' ? 'All' : value}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        )}
       </View>
 
       <FlatList
+        initialNumToRender={7}
+        windowSize={5}
         data={filteredIncidents}
         keyExtractor={(item) => item.id}
         renderItem={renderIncident}
@@ -440,7 +393,7 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
         ListFooterComponent={
           loadingMore ? (
             <View style={styles.footerLoader}>
-              <ActivityIndicator size="small" color="#3B82F6" />
+              <ActivityIndicator size="small" color={theme.primary} />
               <Text style={[styles.footerText, { color: theme.textSecondary }]}>
                 Loading more...
               </Text>

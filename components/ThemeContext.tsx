@@ -23,20 +23,22 @@ interface ThemeProviderProps {
 }
 
 export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
-  const [theme, setTheme] = useState<Theme>('light');
+  const [theme, setTheme] = useState<Theme>('dark');
 
   useEffect(() => {
+    let active = true;
     const loadTheme = async () => {
       try {
         const storedTheme = await AsyncStorage.getItem('theme');
         if (storedTheme === 'dark' || storedTheme === 'light') {
-          setTheme(storedTheme);
+          if (active) setTheme(storedTheme);
         }
       } catch (error) {
         console.log('Error loading theme:', error);
       }
     };
     loadTheme();
+    return () => { active = false; };
   }, []);
 
   const toggleTheme = async () => {

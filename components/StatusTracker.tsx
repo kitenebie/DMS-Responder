@@ -11,7 +11,6 @@ import {
 import { IncidentStatus, ReportStatus } from '@/types';
 import {
   STATUS_FLOW,
-  STATUS_COLORS,
   fetchReportStatus,
   updateReportStatus,
   getCurrentStatus,
@@ -20,22 +19,13 @@ import { getTheme } from '@/utils';
 import { Icon } from './Icon';
 
 interface StatusTrackerProps {
+  revision?: number;
   incidentId?: string | null;
   onUpdateStatus: (status: IncidentStatus) => void;
   isDarkMode: boolean;
   currentStatus?: IncidentStatus;
 }
 
-const statusIconNames: Record<string, string> = {
-  Pending: 'clock',
-  Ongoing: 'bolt',
-  Arrived: 'map-pin',
-  Completed: 'check',
-  Cancelled: 'close',
-  Cleared: 'cleared-report',
-};
-
-// Helper to format timestamp
 const formatTime = (timestamp: string | null): string => {
   if (!timestamp) return 'N/A';
   try {
@@ -69,7 +59,8 @@ const getTimestamp = (status: string, reportStatus: ReportStatus | null): string
   }
 };
 
-export const StatusTracker: React.FC<StatusTrackerProps> = ({
+export const StatusTracker: React.FC<StatusTrackerProps> = React.memo(({
+  revision,
   incidentId,
   onUpdateStatus,
   isDarkMode,
@@ -202,7 +193,7 @@ export const StatusTracker: React.FC<StatusTrackerProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [incidentId, normalizedIncidentId]);
+  }, [incidentId, normalizedIncidentId, revision]);
 
   const currentStatus = getCurrentStatus(reportStatus);
   const currentIndex = STATUS_FLOW.indexOf(currentStatus);
@@ -214,15 +205,7 @@ export const StatusTracker: React.FC<StatusTrackerProps> = ({
     }
   }, [reportStatus, currentStatus, onUpdateStatus]);
 
-  // Filter statuses to show: from start up to current status + next one
-  const getVisibleStatuses = () => {
-    if (currentIndex === -1) return STATUS_FLOW;
-    // Show all statuses up to current + 1 (next status), but cap at end
-    const endIndex = Math.min(currentIndex + 2, STATUS_FLOW.length);
-    return STATUS_FLOW.slice(0, endIndex);
-  };
-
-  const visibleStatuses = getVisibleStatuses();
+  const visibleStatuses = currentIndex < 0 ? STATUS_FLOW : STATUS_FLOW.slice(0, Math.max(4, currentIndex + 2));
 
   if (loading) {
     return (
@@ -266,140 +249,27 @@ export const StatusTracker: React.FC<StatusTrackerProps> = ({
         <Text style={[styles.title, { color: theme.text }]}>Status Timeline</Text>
       </View>
 
-      <View style={styles.timeline}>
-        {/* Timeline Line */}
-        <View style={[styles.timelineLine, { backgroundColor: theme.border }]} />
-
+      <View>
         {visibleStatuses.map((status, index) => {
-          const isActive = currentStatus === status;
-          const isPassed = STATUS_FLOW.indexOf(status) < currentIndex;
-          const actualIndex = STATUS_FLOW.indexOf(status);
-          const color = STATUS_COLORS[status];
-          const isLeft = actualIndex % 2 === 0;
           const timestamp = getTimestamp(status, reportStatus);
-
+          const done = index <= currentIndex;
+          const next = currentIndex >= 0 && index === currentIndex + 1;
+          const dot = done ? '#0EAD64' : next ? theme.primary : theme.border;
           return (
-            <View key={status} style={styles.timelineItem}>
-              {isLeft ? (
-                <>
-                  {/* Left side content */}
-                  <TouchableOpacity
-                    disabled={isActive || updating || timestamp != null}
-                    onPress={() => handleUpdateStatus(status as IncidentStatus)}
-                    style={[
-                      styles.statusButton,
-                      {
-                        backgroundColor: isActive ? color + '20' : theme.surfaceAlt,
-                        borderColor: isActive ? color : theme.border,
-                        alignItems: 'flex-end',
-                      },
-                    ]}>
-                    {isActive && (
-                      <View style={styles.pulseIndicator}>
-                        <Icon name="check" size={20} color={color} />
-                      </View>
-                    )}
-                    <Text
-                      style={[
-                        styles.statusText,
-                        { color: isActive ? color : theme.text, fontSize: isActive ? 15 : 14 },
-                      ]}>
-                      {status}
-                    </Text>
-                    <Text style={[styles.statusSubtext, { color: theme.textSecondary }]}>
-                      {isPassed ? 'Completed' : isActive ? 'Current Status' : 'Pending'}
-                    </Text>
-                    {timestamp && (
-                      <Text style={[styles.timestamp, { color: theme.textSecondary }]}>
-                        {formatTime(timestamp)}
-                      </Text>
-                    )}
-                  </TouchableOpacity>
-
-                  {/* Timeline node */}
-                  <TouchableOpacity
-                    disabled={isActive || updating || timestamp != null}
-                    onPress={() => handleUpdateStatus(status as IncidentStatus)}
-                    style={[
-                      styles.timelineNode,
-                      {
-                        backgroundColor: isActive || isPassed ? color : theme.surfaceAlt,
-                        transform: [{ scale: isActive ? 1.25 : 1 }],
-                      },
-                    ]}>
-                    {isActive ? (
-                      <Icon name={statusIconNames[status]} size={16} color="#fff" />
-                    ) : isPassed ? (
-                      <Icon name="check" size={14} color="#fff" />
-                    ) : (
-                      <Icon name="lock" size={14} color="#fff" />
-                    )}
-                  </TouchableOpacity>
-
-                  {/* Right side spacer */}
-                  <View style={styles.spacer} />
-                </>
-              ) : (
-                <>
-                  {/* Left side spacer */}
-                  <View style={styles.spacer} />
-
-                  {/* Timeline node */}
-                  <TouchableOpacity
-                    disabled={isActive || updating || timestamp != null}
-                    onPress={() => handleUpdateStatus(status as IncidentStatus)}
-                    style={[
-                      styles.timelineNode,
-                      {
-                        backgroundColor: isActive || isPassed ? color : theme.surfaceAlt,
-                        transform: [{ scale: isActive ? 1.25 : 1 }],
-                      },
-                    ]}>
-                    {isActive ? (
-                      <Icon name={statusIconNames[status]} size={16} color="#fff" />
-                    ) : isPassed ? (
-                      <Icon name="check" size={14} color="#fff" />
-                    ) : (
-                      <Icon name="lock" size={14} color="#fff" />
-                    )}
-                  </TouchableOpacity>
-
-                  {/* Right side content */}
-                  <TouchableOpacity
-                    disabled={isActive || updating || timestamp != null}
-                    onPress={() => handleUpdateStatus(status as IncidentStatus)}
-                    style={[
-                      styles.statusButton,
-                      {
-                        backgroundColor: isActive ? color + '20' : theme.surfaceAlt,
-                        borderColor: isActive ? color : theme.border,
-                        alignItems: 'flex-start',
-                      },
-                    ]}>
-                    {isActive && (
-                      <View style={styles.pulseIndicator}>
-                        <Icon name="check" size={20} color={color} />
-                      </View>
-                    )}
-                    <Text
-                      style={[
-                        styles.statusText,
-                        { color: isActive ? color : theme.text, fontSize: isActive ? 15 : 14 },
-                      ]}>
-                      {status}
-                    </Text>
-                    <Text style={[styles.statusSubtext, { color: theme.textSecondary }]}>
-                      {isPassed ? 'Completed' : isActive ? 'Current Status' : 'Pending'}
-                    </Text>
-                    {timestamp && (
-                      <Text style={[styles.timestamp, { color: theme.textSecondary }]}>
-                        {formatTime(timestamp)}
-                      </Text>
-                    )}
-                  </TouchableOpacity>
-                </>
-              )}
-            </View>
+            <TouchableOpacity key={status} accessibilityRole="button"
+              disabled={!next || updating || timestamp != null}
+              onPress={() => handleUpdateStatus(status as IncidentStatus)}
+              style={{ flexDirection: 'row', gap: 14, paddingBottom: 18, minHeight: 62 }}>
+              {index < visibleStatuses.length - 1 && <View style={{ position: 'absolute', top: 16, bottom: -6, left: 12, width: 2, backgroundColor: done ? dot : theme.border }} />}
+              <View style={{ width: 26, height: 26, borderRadius: 13, borderWidth: 3, borderColor: dot, backgroundColor: done ? dot : theme.surface, alignItems: 'center', justifyContent: 'center' }}>
+                {done && <Icon name="check" size={16} color="white" />}
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: theme.text, fontWeight: '700', fontSize: 17 }}>{status}</Text>
+                <Text style={{ color: theme.textSecondary }}>{timestamp ? formatTime(timestamp) : next ? 'Next' : done ? 'Completed' : 'Later'}</Text>
+              </View>
+              {next && <Icon name="chevron-right" color={theme.text} size={21} />}
+            </TouchableOpacity>
           );
         })}
       </View>
@@ -418,7 +288,7 @@ export const StatusTracker: React.FC<StatusTrackerProps> = ({
               styles.modalContent,
               { backgroundColor: theme.surface, borderColor: theme.border },
             ]}>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>Are you sure?</Text>
+            <Text style={[styles.modalTitle, { color: theme.text }]}>Confirm status update?</Text>
             <Text style={[styles.modalMessage, { color: theme.textSecondary }]}>
               Do you want to update the status to {pendingStatus}?
             </Text>
@@ -433,7 +303,7 @@ export const StatusTracker: React.FC<StatusTrackerProps> = ({
                 <Text style={[styles.cancelButtonText, { color: theme.text }]}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalButton, styles.confirmButton]}
+                style={[styles.modalButton, styles.confirmButton, { backgroundColor: theme.primary }]}
                 onPress={confirmStatusUpdate}>
                 <Text style={styles.confirmButtonText}>Confirm</Text>
               </TouchableOpacity>
@@ -444,7 +314,7 @@ export const StatusTracker: React.FC<StatusTrackerProps> = ({
 
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   container: {
@@ -482,76 +352,17 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: 'bold',
   },
-  timeline: {
-    position: 'relative',
-  },
-  timelineLine: {
-    position: 'absolute',
-    left: '50%',
-    top: 0,
-    bottom: 0,
-    width: 2,
-    backgroundColor: '#E2E8F0',
-    transform: [{ translateX: -1 }],
-  },
-  timelineItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 32,
-  },
-  statusButton: {
-    width: '42%',
-    borderRadius: 8,
-    padding: 12,
-    borderWidth: 1,
-    backgroundColor: '#F8FAFC',
-  },
-  pulseIndicator: {
-    marginBottom: 4,
-  },
-  statusText: {
-    fontWeight: '600',
-  },
-  statusSubtext: {
-    color: '#64748B',
-    fontSize: 11,
-    marginTop: 2,
-  },
-  timestamp: {
-    color: '#94A3B8',
-    fontSize: 10,
-    marginTop: 4,
-  },
-  timelineNode: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 1,
-    marginHorizontal: 8,
-    backgroundColor: '#E2E8F0',
-  },
-  nodeDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#CBD5E1',
-  },
-  spacer: {
-    width: '42%',
-  },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'center',
+    justifyContent: 'flex-end',
     alignItems: 'center',
   },
   modalContent: {
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
     padding: 24,
-    width: '80%',
+    width: '100%',
     borderWidth: 1,
     borderColor: '#E2E8F0',
   },

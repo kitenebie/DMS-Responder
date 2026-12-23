@@ -1,40 +1,36 @@
+import { getMarkerImage } from './MarkerSelectScreen';
+import { useBoundary } from '../lib/boundary';
 import React, { memo, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
   StyleSheet,
   View,
-  TouchableOpacity,
-  Text,
   Image,
+  Text,
+
   Animated,
   ActivityIndicator,
   AppState,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Incident } from '../src/types';
-import { getMarkerImage } from './MarkerSelectScreen';
+import Svg, { Circle, Path } from 'react-native-svg';
 import {
   MapView,
   UserLocation,
   Camera,
   MarkerView,
   ShapeSource,
-  type ShapeSourceRef,
   LineLayer,
-  UserTrackingMode,
-  Images,
-  SymbolLayer,
   Logger,
 } from '@maplibre/maplibre-react-native';
 import * as Location from 'expo-location';
+import { useMapFix } from './services/useMapFix';
 import { locationService, type LocationCoords } from './services/locationService';
 import { useRouteStore } from './routeStore';
 import { Icon } from './Icon';
 import {
-  ONLINE_NOMINATIM_URL,
   ONLINE_MARTIN_API,
   OFFLINE_MAPLIBRE_API_URL,
   OFFLINE_MARTIN_API,
-  OFFLINE_NOMINATIM_URL,
 } from '../src/config/maps';
 import {
   createOfflineSatelliteStyle,
@@ -47,18 +43,13 @@ import {
 
 let lastMapNetworkTimeoutLogMs = 0;
 
-// OSM Nominatim API for reverse geocoding
-const reverseEndpoint = (base: string) => base.endsWith('/reverse') ? base : base + '/reverse';
-
 interface MapScreenProps {
   onMapPress?: () => void;
   onMapRelease?: () => void;
   isDarkMode: boolean;
   incident?: Incident | null;
-  onToggleFullscreen?: () => void;
   isFullscreen: boolean;
   isActive?: boolean;
-  showFullscreenToggle?: boolean;
   isMovingBearingEnabled?: boolean;
   onMovingBearingChange?: (enabled: boolean) => void;
   isFollowingUser?: boolean;
@@ -203,15 +194,23 @@ const HEADING_IDLE_UPDATE_INTERVAL_MS = 1_000;
 
 const headingDelta = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
 
+const BoundaryLayer = memo(function BoundaryLayer() {
+  const boundary = useBoundary();
+  if (boundary.length < 2) return null;
+  return (
+    <ShapeSource id="responder-boundary" shape={{ type: 'LineString', coordinates: boundary }}>
+      <LineLayer id="responder-boundary-line" style={{ lineColor: '#0D9488', lineWidth: 2 }} />
+    </ShapeSource>
+  );
+});
+
 const MapScreen = memo(function MapScreen({
   onMapPress,
   onMapRelease,
   isDarkMode,
   incident,
-  onToggleFullscreen,
   isFullscreen,
   isActive = true,
-  showFullscreenToggle = true,
   isMovingBearingEnabled: isMovingBearingEnabledProp,
   onMovingBearingChange,
   isFollowingUser: isFollowingUserProp,
@@ -219,17 +218,6 @@ const MapScreen = memo(function MapScreen({
   markerKey,
   useOfflineMap = false,
 }: MapScreenProps) {
-  const insets = useSafeAreaInsets();
-  const fullscreenBottomInset = isFullscreen ? Math.max(insets.bottom, 16) : 0;
-  const selectedMarkerImage = getMarkerImage(markerKey);
-  const responderMarkerImageName = `responder-marker-${markerKey ?? 'default'}`;
-  // Keep this object stable while the marker's coordinates animate. Re-creating
-  // it every frame makes MapLibre re-register the image and can leave the icon
-  // on its empty loading placeholder.
-  const responderMarkerImages = useMemo(
-    () => ({ [responderMarkerImageName]: selectedMarkerImage }),
-    [responderMarkerImageName, selectedMarkerImage]
-  );
   const pulseAnim = useRef(new Animated.Value(0)).current;
   const pulseAnim2 = useRef(new Animated.Value(0)).current;
 
@@ -253,6 +241,7 @@ const MapScreen = memo(function MapScreen({
   // Keep the destination pulse on the native UI thread and clean it up when
   // switching between embedded/fullscreen maps.
   useEffect(() => {
+    if (!isActive || !incident?.id) return;
     const firstPulse = Animated.loop(
       Animated.timing(pulseAnim, {
         toValue: 1,
@@ -280,29 +269,28 @@ const MapScreen = memo(function MapScreen({
       pulseAnim.setValue(0);
       pulseAnim2.setValue(0);
     };
-  }, [pulseAnim, pulseAnim2]);
+  }, [pulseAnim, pulseAnim2, incident?.id, isActive]);
 
-  const pulseScale = pulseAnim.interpolate({
+  const pulseScale = useMemo(() => pulseAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.5, 2.6],
-  });
-  const pulseOpacity = pulseAnim.interpolate({
+    outputRange: [0.54, 1.16],
+  }), [pulseAnim]);
+  const pulseOpacity = useMemo(() => pulseAnim.interpolate({
     inputRange: [0, 0.5, 1],
     outputRange: [0.7, 0.4, 0],
-  });
+  }), [pulseAnim]);
 
-  const pulseScale2 = pulseAnim2.interpolate({
+  const pulseScale2 = useMemo(() => pulseAnim2.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.5, 2.6],
-  });
-  const pulseOpacity2 = pulseAnim2.interpolate({
+    outputRange: [0.54, 1.16],
+  }), [pulseAnim2]);
+  const pulseOpacity2 = useMemo(() => pulseAnim2.interpolate({
     inputRange: [0, 0.5, 1],
     outputRange: [0.7, 0.4, 0],
-  });
+  }), [pulseAnim2]);
 
   const [initialCenter, setInitialCenter] = useState<[number, number] | null>(null);
   const [userLocation, setUserLocation] = useState<LocationCoords | null>(null);
-  const [, setUserAddress] = useState<string>('Getting location...');
   const [hasLocationPermission, setHasLocationPermission] = useState(false);
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
   const [useFallbackMapStyle, setUseFallbackMapStyle] = useState(false);
@@ -325,8 +313,12 @@ const MapScreen = memo(function MapScreen({
   const [arrivalAlertIncidentId, setArrivalAlertIncidentId] = useState<Incident['id'] | null>(null);
   const [nextStepIndex, setNextStepIndex] = useState<number>(0);
   const [isRerouting, setIsRerouting] = useState(false);
-  const [deviceHeading, setDeviceHeading] = useState<number>(0);
-  const responderMarkerSourceRef = useRef<ShapeSourceRef | null>(null);
+  const deviceHeading = useRef(new Animated.Value(0)).current;
+  const mapHeading = useRef(new Animated.Value(0)).current;
+  const markerImage = getMarkerImage(markerKey);
+  const markerRotation = useMemo(() => Animated.subtract(deviceHeading, mapHeading).interpolate({
+    inputRange: [0, 360], outputRange: ['0deg', '360deg'],
+  }), [deviceHeading, mapHeading]);
   const isUserInteractingRef = useRef(false);
   // Tracks consecutive off-route GPS checks to avoid false positives from jitter
   const offRouteCountRef = useRef<number>(0);
@@ -376,6 +368,7 @@ const MapScreen = memo(function MapScreen({
   );
 
   const commitLocationState = useCallback((nextLocation: LocationCoords) => {
+    if ((latestLocationRef.current?.capturedAtMs ?? 0) > (nextLocation.capturedAtMs ?? 0)) return;
     latestLocationRef.current = nextLocation;
     const elapsed = Date.now() - lastLocationStateUpdateMsRef.current;
 
@@ -415,6 +408,8 @@ const MapScreen = memo(function MapScreen({
     []
   );
 
+  useMapFix(isActive && hasLocationPermission, commitLocationState);
+
   // Watch hardware compass heading
   useEffect(() => {
     let headingSub: Location.LocationSubscription | null = null;
@@ -440,7 +435,7 @@ const MapScreen = memo(function MapScreen({
 
           lastHeadingRef.current = heading;
           lastHeadingUpdateMsRef.current = now;
-          setDeviceHeading(heading);
+          deviceHeading.setValue(heading);
         }
       })
         .then((sub) => {
@@ -458,43 +453,7 @@ const MapScreen = memo(function MapScreen({
     };
   }, [hasLocationPermission, isActive]);
 
-  // Fetch user's current address using OSM Nominatim
-  const fetchUserAddress = useCallback(async (latitude: number, longitude: number) => {
-    try {
-      const response = await fetch(
-        `${reverseEndpoint(useOfflineMap ? OFFLINE_NOMINATIM_URL : ONLINE_NOMINATIM_URL)}?format=json&lat=${latitude}&lon=${longitude}&zoom=18&addressdetails=1`,
-        {
-          headers: {
-            'User-Agent': 'EM-DispatchResponder/1.0',
-          },
-        }
-      );
-      const data = await response.json();
-
-      if (data && data.display_name) {
-        // Format the address nicely
-        const address = data.address;
-        const formatted = [
-          address.road,
-          address.neighbourhood,
-          address.suburb,
-          address.town || address.city || address.municipality,
-          address.state,
-          address.country,
-        ]
-          .filter(Boolean)
-          .join(', ');
-        setUserAddress(formatted || data.display_name);
-      } else {
-        setUserAddress(`${latitude.toFixed(4)}, ${longitude.toFixed(4)}`);
-      }
-    } catch (error) {
-      console.log('Error fetching address:', error);
-      setUserAddress(`${latitude.toFixed(4)}, ${longitude.toFixed(4)}`);
-    }
-  }, [useOfflineMap]);
-
-  // Initialize location and address
+  // Initialize location
   useEffect(() => {
     let isMounted = true;
 
@@ -513,17 +472,16 @@ const MapScreen = memo(function MapScreen({
       const location = granted
         ? await locationService.getCurrentLocation(true)
         : locationService.getDefaultLocation();
-      if (!isMounted) return;
+      if (!isMounted || location === locationService.getDefaultLocation()) return;
 
-      setUserLocation(location);
-      fetchUserAddress(location.latitude, location.longitude);
+      commitLocationState(location);
       setInitialCenter([location.longitude, location.latitude]);
     })();
 
     return () => {
       isMounted = false;
     };
-  }, [fetchUserAddress]);
+  }, [commitLocationState]);
 
   const incidentCoordinates = incident?.coordinates;
 
@@ -656,8 +614,8 @@ const MapScreen = memo(function MapScreen({
       void (async () => {
         try {
           const currentLocation = await locationService.getCurrentLocation(true);
-          setUserLocation(currentLocation);
-          void fetchUserAddress(currentLocation.latitude, currentLocation.longitude);
+          if (currentLocation === locationService.getDefaultLocation()) return;
+          commitLocationState(currentLocation);
 
           isReroutingRef.current = true;
           setIsRerouting(true);
@@ -682,7 +640,7 @@ const MapScreen = memo(function MapScreen({
     });
 
     return () => subscription.remove();
-  }, [destLat, destLng, fetchRoute, fetchUserAddress, incident?.id, isActive, routeProfile]);
+  }, [commitLocationState, destLat, destLng, fetchRoute, incident?.id, isActive, routeProfile]);
 
   const handleSetRouteProfile = useCallback(
     (nextProfile: 'driving' | 'foot') => {
@@ -716,21 +674,10 @@ const MapScreen = memo(function MapScreen({
         if (!isValidLatLng(latitude, longitude)) return;
 
         const normalizedHeading = isValidHeading(heading) ? heading : undefined;
-        const nextLocation = { latitude, longitude, heading: normalizedHeading };
+        const capturedAtMs = location.timestamp ?? Date.now();
+        if (capturedAtMs <= (latestLocationRef.current?.capturedAtMs ?? 0)) return;
+        const nextLocation = { latitude, longitude, heading: normalizedHeading, capturedAtMs };
 
-        // Update the map source immediately from the native GPS event. This
-        // keeps the custom icon synchronized with MapLibre's native user puck.
-        responderMarkerSourceRef.current?.setNativeProps({
-          shape: {
-            type: 'Feature',
-            properties: {},
-            geometry: {
-              type: 'Point',
-              coordinates: [longitude, latitude],
-            },
-          },
-        });
-        // Route/UI calculations do not need to run at raw emulator frequency.
         commitLocationState(nextLocation);
       }
     },
@@ -823,20 +770,12 @@ const MapScreen = memo(function MapScreen({
     setArrivalAlertIncidentId(incident.id);
   }, [arrivalAlertIncidentId, incident?.id, incidentDistanceMeters]);
 
-  const handleToggleFollow = useCallback(() => {
-    const next = !isFollowingUser;
-    if (!next && isMovingBearingEnabled) {
-      setMovingBearingEnabled(false);
-    }
-    setIsFollowingUser(next);
-  }, [isFollowingUser, isMovingBearingEnabled, setMovingBearingEnabled, setIsFollowingUser]);
-
   const renderMode = 'normal';
   const androidRenderMode = 'normal';
 
   // Route line color based on theme - made stronger and more vibrant
-  const routeColor = isDarkMode ? '#38bdf8' : '#2563eb';
-  const routeCasingColor = isDarkMode ? '#0f172a' : '#1e3a8a';
+  const routeColor = isDarkMode ? '#00D9FF' : '#075AFF';
+  const routeCasingColor = isDarkMode ? '#00BFFF' : '#397FFF';
 
   const visibleRouteGeometry = useMemo<RouteGeometry | null>(() => {
     if (!routeGeometry) return null;
@@ -844,18 +783,23 @@ const MapScreen = memo(function MapScreen({
     return trimRouteToCurrentLocation(routeGeometry, userLocation);
   }, [routeGeometry, userLocation]);
 
+  const turn = routeSteps[nextStepIndex];
+  const showTurn = isFullscreen && !routeError && !!turn?.instruction &&
+    incidentDistanceMeters != null && incidentDistanceMeters > 30;
   const hasRouteLine = !!visibleRouteGeometry?.coordinates?.length;
 
-  const routeSourceId = `route-source-${routeVersion}-${isFullscreen ? 'full' : 'norm'}`;
-  const routeLineId = `route-line-${routeVersion}-${isFullscreen ? 'full' : 'norm'}`;
-  const responderMarkerSourceId = `responder-marker-source-${isFullscreen ? 'full' : 'norm'}`;
-  const responderMarkerLayerId = `responder-marker-layer-${isFullscreen ? 'full' : 'norm'}`;
+  const serializedStyle = useMemo(() => typeof currentMapStyle === 'string'
+    ? currentMapStyle : JSON.stringify(currentMapStyle), [currentMapStyle]);
 
-  return (
-    <>
+  const routeSourceId = `route-source-${routeVersion}`;
+  const routeLineId = `route-line-${routeVersion}`;
+
+  const responderCoordinate = useMemo<[number, number] | undefined>(() =>
+    userLocation ? [userLocation.longitude, userLocation.latitude] : undefined, [userLocation]);
+  const mapView = useMemo(() => (
       <MapView
         style={{ flex: 1 }}
-        mapStyle={currentMapStyle}
+        mapStyle={serializedStyle}
         surfaceView={true}
         preferredFramesPerSecond={30}
         regionWillChangeDebounceTime={100}
@@ -881,7 +825,9 @@ const MapScreen = memo(function MapScreen({
             }
           }
         }}
-        onRegionDidChange={() => {
+        onRegionIsChanging={isMovingBearingActive ? ({ properties }) => mapHeading.setValue(Math.round(properties.heading || 0)) : undefined}
+        onRegionDidChange={({ properties }) => {
+          mapHeading.setValue(Math.round(properties.heading || 0));
           isUserInteractingRef.current = false;
         }}
         compassEnabled={!isMovingBearingActive}
@@ -895,18 +841,13 @@ const MapScreen = memo(function MapScreen({
             centerCoordinate: initialCenter ?? [124.02982096568188, 12.706220102613308],
             zoomLevel: 16,
           }}
-          followUserLocation={isFollowingUser && hasLocationPermission}
-          followUserMode={
-            isFollowingUser && hasLocationPermission
-              ? isMovingBearingActive
-                ? UserTrackingMode.FollowWithHeading
-                : UserTrackingMode.Follow
-              : undefined
-          }
+          centerCoordinate={isActive && isFollowingUser ? responderCoordinate : undefined}
+          heading={isMovingBearingActive ? userLocation?.heading : undefined}
+          animationDuration={0}
         />
         {hasLocationPermission && (
           <UserLocation
-            visible={true}
+            visible={false}
             renderMode={renderMode}
             androidRenderMode={androidRenderMode as any}
             showsUserHeadingIndicator={false}
@@ -914,8 +855,7 @@ const MapScreen = memo(function MapScreen({
           />
         )}
 
-        {/* Register the bundled marker image once, before its source/layer moves. */}
-        <Images images={responderMarkerImages} />
+        <BoundaryLayer />
 
         {/* Walking Route Polyline */}
         {visibleRouteGeometry && visibleRouteGeometry.coordinates.length > 0 && (
@@ -937,8 +877,9 @@ const MapScreen = memo(function MapScreen({
               id={`${routeLineId}-casing`}
               style={{
                 lineColor: isRerouting ? '#b45309' : routeCasingColor,
-                lineWidth: 12,
-                lineOpacity: isRerouting ? 0.4 : 0.9,
+                lineWidth: 14,
+                lineBlur: 3,
+                lineOpacity: 0.5,
                 lineJoin: 'round',
                 lineCap: 'round',
               }}
@@ -957,43 +898,35 @@ const MapScreen = memo(function MapScreen({
           </ShapeSource>
         )}
 
-        {/*
-          SymbolLayer is intentional here: it updates one map feature in place
-          from the same latest GPS point used by the camera.
-        */}
-        {userLocation && (
-          <ShapeSource
-            ref={responderMarkerSourceRef}
-            id={responderMarkerSourceId}
-            shape={{
-              type: 'Feature',
-              properties: {},
-              geometry: {
-                type: 'Point',
-                coordinates: [userLocation.longitude, userLocation.latitude],
-              },
-            }}>
-            <SymbolLayer
-              id={responderMarkerLayerId}
-              style={{
-                iconImage: responderMarkerImageName,
-                iconSize: 0.12,
-                iconRotationAlignment: 'map',
-                iconRotate: deviceHeading,
-                iconAllowOverlap: true,
-                iconIgnorePlacement: true,
-              }}
-            />
-          </ShapeSource>
+        {responderCoordinate && (
+          <MarkerView coordinate={responderCoordinate} allowOverlap>
+            <View collapsable={false} style={{ width: 56, height: 56 }} pointerEvents="none" accessibilityLabel="Responder location">
+              <Animated.View style={{ transform: [{ rotate: markerRotation }] }}>
+                <Svg width={56} height={56} viewBox="0 0 56 56">
+                  <Circle cx={28} cy={28} r={27} fill="#168CFF" opacity={0.16} />
+                  <Circle cx={28} cy={28} r={21} fill="#15C6FF" opacity={0.32} />
+                  {markerImage == null && (
+                    <>
+                      <Circle cx={28} cy={28} r={16} fill="#0765EF" stroke="white" strokeWidth={2} />
+                      <Path d="M28 17 L37 37 L28 33 L19 37 Z" fill="white" />
+                    </>
+                  )}
+                </Svg>
+                {markerImage != null && (
+                  <Image source={markerImage} style={{ position: 'absolute', width: 56, height: 56, left: 0, top: 0 }} resizeMode="contain" fadeDuration={0} />
+                )}
+              </Animated.View>
+            </View>
+          </MarkerView>
         )}
 
         {/* Incident Destination Marker - Red */}
         {incident?.id && normalizedIncident && (
           <MarkerView
-            key={`destination-${incident.id}-${isDarkMode ? 'dark' : 'light'}-${isFullscreen ? 'full' : 'norm'}`}
+            key={`destination-${incident.id}-${isDarkMode ? 'dark' : 'light'}`}
             coordinate={[normalizedIncident.lng, normalizedIncident.lat]}
             allowOverlap={true}
-            anchor={{ x: 0.5, y: 0.5 }}>
+            anchor={{ x: 0.5, y: 0.84 }}>
             <View
               style={{
                 width: 60,
@@ -1031,14 +964,33 @@ const MapScreen = memo(function MapScreen({
                   opacity: pulseOpacity2,
                 }}
               />
-              <Image
-                source={require('../assets/reportMarker.gif')}
-                style={{ width: 26, height: 26, resizeMode: 'contain', zIndex: 2 }}
-              />
+              <Svg width={36} height={44} viewBox="0 0 36 44">
+                <Path d="M18 42 C14 35 2 25 2 18 A16 16 0 1 1 34 18 C34 25 22 35 18 42Z"
+                  stroke="white" strokeWidth={2} fill="#E91E38" />
+                <Circle cx={18} cy={18} r={6} fill="white" />
+              </Svg>
             </View>
           </MarkerView>
         )}
       </MapView>
+  ), [
+    serializedStyle, onMapPress, onMapRelease, setIsFollowingUser, isMovingBearingEnabled,
+    setMovingBearingEnabled, isMovingBearingActive, mapHeading, initialCenter, isActive,
+    isFollowingUser, hasLocationPermission, handleCameraUserLocationChange, visibleRouteGeometry,
+    routeSourceId, routeLineId, routeCasingColor, routeColor, isRerouting, userLocation, responderCoordinate,
+    markerImage, markerRotation, incident?.id, normalizedIncident, isDarkMode, pulseScale, pulseScale2,
+    pulseOpacity, pulseOpacity2,
+  ]);
+
+  return (
+    <>
+      {mapView}
+      {showTurn && (
+        <View pointerEvents="none" style={{ position: 'absolute', top: 16, left: 14, right: 14,
+          borderRadius: 18, padding: 15, backgroundColor: isDarkMode ? '#10223A' : '#0755DD' }}>
+          <Text numberOfLines={2} style={{ fontWeight: '800', color: 'white', fontSize: 19 }}>{turn.instruction}</Text>
+        </View>
+      )}
 
       {/* Route loading spinner (center) */}
       {isRouteLoading && !hasRouteLine && (
@@ -1055,23 +1007,6 @@ const MapScreen = memo(function MapScreen({
         </View>
       )}
 
-      {/* User Address Display */}
-      {/* <View style={[styles.addressContainer, isDarkMode && styles.addressContainerDark]}>
-        <Icon name="location" size={16} color={isDarkMode ? '#60a5fa' : '#3b82f6'} />
-        <Text style={[styles.addressText, isDarkMode && styles.addressTextDark]} numberOfLines={2}>
-          {userAddress}
-        </Text>
-      </View> */}
-
-      {/* Route Loading Indicator */}
-      {/* {isRouteLoading && (
-        <View style={[styles.routeLoading, isDarkMode && styles.routeLoadingDark]}>
-          <Text style={[styles.routeLoadingText, isDarkMode && styles.routeLoadingTextDark]}>
-            Fetching route...
-          </Text>
-        </View>
-      )} */}
-
       <View style={StyleSheet.absoluteFillObject} pointerEvents="box-none">
         {permissionMessage && (
           <View style={styles.permissionError}>
@@ -1086,95 +1021,6 @@ const MapScreen = memo(function MapScreen({
           </View>
         )}
 
-        {/* {isMovingBearingActive && (
-        <View pointerEvents="none" style={styles.bearingPointerContainer}>
-          <View style={[styles.bearingPointerBadge, isDarkMode && styles.bearingPointerBadgeDark]}>
-            <View style={styles.bearingPointerIcon}>
-              <Icon name="send" size={18} color="#FFFFFF" />
-            </View>
-          </View>
-        </View>
-      )} */}
-
-        {/* <TouchableOpacity
-          style={[
-            styles.bearingButton,
-            isDarkMode && styles.bearingButtonDark,
-            isMovingBearingEnabled && styles.bearingButtonActive,
-          ]}
-          activeOpacity={0.9}
-          onPress={handleToggleMovingBearing}>
-          <View
-            style={[
-              styles.bearingButtonIconWrap,
-              isMovingBearingEnabled && styles.bearingButtonIconWrapActive,
-            ]}>
-            <View style={styles.bearingButtonIcon}>
-              <Icon name="send" size={16} color="#FFFFFF" />
-            </View>
-          </View>
-        </TouchableOpacity> */}
-
-        {/* Follow User Toggle */}
-        <TouchableOpacity
-          style={[
-            styles.followButton,
-            { bottom: 30 + fullscreenBottomInset },
-            isDarkMode && styles.followButtonDark,
-            !isFollowingUser && styles.followButtonInactive,
-          ]}
-          onPress={handleToggleFollow}>
-          <Icon name="my-location" size={20} color="#fff" />
-        </TouchableOpacity>
-
-        {/* Route profile toggle buttons (Driving / foot) */}
-        {incident?.id && normalizedIncident && (
-          <View style={[styles.routeProfileButtons, { bottom: 146 + fullscreenBottomInset }]}>
-            <TouchableOpacity
-              style={[
-                styles.routeProfileButton,
-                isDarkMode && styles.routeProfileButtonDark,
-                routeProfile === 'driving' && styles.routeProfileButtonActive,
-              ]}
-              onPress={() => handleSetRouteProfile('driving')}>
-              <Icon
-                name="car"
-                size={20}
-                color={routeProfile === 'driving' ? '#fff' : isDarkMode ? '#fff' : '#333'}
-              />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[
-                styles.routeProfileButton,
-                isDarkMode && styles.routeProfileButtonDark,
-                routeProfile === 'foot' && styles.routeProfileButtonActive,
-              ]}
-              onPress={() => handleSetRouteProfile('foot')}>
-              <Icon
-                name="walk"
-                size={20}
-                color={routeProfile === 'foot' ? '#fff' : isDarkMode ? '#fff' : '#333'}
-              />
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Fullscreen Toggle Button */}
-        {onToggleFullscreen && showFullscreenToggle && (
-          <TouchableOpacity
-            style={[
-              styles.fullscreenButton,
-              { bottom: 90 + fullscreenBottomInset },
-              isDarkMode && styles.fullscreenButtonDark,
-            ]}
-            onPress={onToggleFullscreen}>
-            <Icon
-              name={isFullscreen ? 'fullscreen-exit' : 'fullscreen'}
-              size={20}
-              color={isDarkMode ? '#fff' : '#333'}
-            />
-          </TouchableOpacity>
-        )}
       </View>
     </>
   );
@@ -1236,28 +1082,6 @@ const styles = StyleSheet.create({
   routeLoadingTextDark: {
     color: '#e0e0e0',
   },
-  followButton: {
-    position: 'absolute',
-    bottom: 30,
-    right: 16,
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    backgroundColor: '#3b82f6',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.2,
-    shadowRadius: 4,
-    elevation: 4,
-  },
-  followButtonDark: {
-    backgroundColor: '#2563eb',
-  },
-  followButtonInactive: {
-    backgroundColor: '#9ca3af',
-  },
   incidentMarker: {
     width: 24,
     height: 24,
@@ -1299,25 +1123,6 @@ const styles = StyleSheet.create({
     height: 8,
     borderRadius: 4,
     backgroundColor: '#E8F1FF',
-  },
-  fullscreenButton: {
-    position: 'absolute',
-    bottom: 90,
-    right: 16,
-    width: 46,
-    height: 46,
-    borderRadius: 46,
-    backgroundColor: 'rgba(255, 255, 255, 0.9)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  fullscreenButtonDark: {
-    backgroundColor: 'rgba(50, 50, 70, 0.9)',
   },
   routeProfileButtons: {
     position: 'absolute',
