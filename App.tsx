@@ -39,6 +39,7 @@ import { startResponderRealtime } from './lib/responderRealtime';
 import { refreshBoundary } from './lib/boundary';
 import NetInfo from '@react-native-community/netinfo';
 import { motionStatus, type Motion } from './lib/motion';
+import { UnitTeam } from './components/UnitTeam';
 import { locationQueue } from './lib/locationQueue';
 import { locationService, type LocationCoords } from './components/services/locationService';
 import {
@@ -169,13 +170,14 @@ const AppContent = () => {
   const chatButtonHasPeerTyping = chatPeerTypingByTab.citizen || chatPeerTypingByTab.dispatcher;
 
   const [incomingIncident, setIncomingIncident] = useState<Incident | null>(null);
-  const [panel, setPanel] = useState<'More' | 'Map options' | 'Location history' | 'Confirm' | null>(null);
+  const [panel, setPanel] = useState<'More' | 'Map options' | 'Location history' | 'My team' | 'Confirm' | null>(null);
   const [offline, setOffline] = useState(false);
   const [gpsRevision, setGpsRevision] = useState(0);
   const historyOpen = useRef(false);
   const [pending, setPending] = useState<number | null>(null);
   const [lastBatch, setLastBatch] = useState<number | null>(null);
   const [motion, setMotion] = useState<Motion>('Standby');
+  const backupUntil = useRef({ unit: 0, until: 0 });
   const [gpsReady, setGpsReady] = useState(false);
   const distanceM = useRouteStore(s => s.distanceM);
   const durationS = useRouteStore(s => s.durationS);
@@ -493,7 +495,8 @@ const AppContent = () => {
       if (!mounted) return;
       const now = fix.capturedAtMs ?? Date.now();
       const seconds = previous ? (now - (previous.capturedAtMs ?? now)) / 1000 : 0;
-      if (RNAppState.currentState === 'active') void queue.capture(fix);
+      const standby = backupUntil.current.unit === unitId && backupUntil.current.until > Date.now();
+      if (!standby && RNAppState.currentState === 'active') void queue.capture(fix);
       if ((previous && seconds <= 0) || Date.now() - now >= 20000) return;
       const meters = previous ? locationService.calculateDistance(previous, fix) : 0;
       const uncertainty = Math.hypot(previous?.accuracy ?? 5, fix.accuracy ?? 5);
@@ -866,6 +869,11 @@ const AppContent = () => {
     const stop = startResponderRealtime(currentUserId, event => {
       if (!active) return;
       const incident = stateRef.current.activeIncident;
+      if (event.topic === 'gps-active' && event.unitId) {
+        backupUntil.current = { unit: event.unitId, until: Date.now() + 10000 };
+        setIsLocationSynced(true);
+        return;
+      }
       if (event.topic === 'disconnected') {
         setChatPeerTypingByTab(EMPTY_CHAT_PEER_TYPING);
       }
@@ -888,6 +896,7 @@ const AppContent = () => {
         }, 100);
       }
     }, account => {
+      backupUntil.current = { unit: 0, until: 0 };
       setUserName(account.name || DEFAULT_CONFIG.responder_name);
       void syncResponderAccount(account).then(() => {
         if (active) setUnitId(Number(account.unit_id) || null);
@@ -1453,12 +1462,16 @@ const AppContent = () => {
                         <Text style={{ color: theme.textSecondary }}>Unit {unitId} · {unitLabel}</Text>
                       </View>
                     </View>
-                    {menuRow('Change unit', 'ambulance', () => { setPanel(null); navigate('MarkerSelect'); })}
+                    {!!unitId && menuRow('My team', 'account-group', () => setPanel('My team'))}
+                    {menuRow('Change marker', 'ambulance', () => { setPanel(null); navigate('MarkerSelect'); })}
                     {menuRow('Map options', 'map-outline', () => setPanel('Map options'))}
                     {menuRow('Appearance · ' + (isDarkMode ? 'Dark' : 'Light'), isDarkMode ? 'weather-night' : 'white-balance-sunny', handleToggleTheme)}
                     {menuRow('GPS status · ' + gpsSummary, 'crosshairs-gps', () => setPanel('Location history'))}
                     {menuRow('Log out', 'logout', () => { setPanel(null); handleLogout(); })}
                   </>}
+                  {panel === 'My team' && !!unitId && !!currentUserId && (
+                    <UnitTeam key={unitId} userId={currentUserId} unitId={unitId} dark={isDarkMode} close={() => setPanel(null)} />
+                  )}
                   {panel === 'Map options' && <>
                     {section('Map engine')}
                     <View style={styles.optionPair}>

@@ -273,8 +273,10 @@ class LocationOverlayService : Service() {
     }
   }
 
+  @Volatile private var standbyUntil = 0L
+
   private fun sendBackgroundFix(location: Location) {
-    if (isAppInForeground() || serverWriteBlocked) return
+    if (isAppInForeground() || serverWriteBlocked || System.currentTimeMillis() < standbyUntil) return
     val account = owner() ?: return
     val ms = location.time
     if (System.currentTimeMillis() - ms !in -5000L..15000L ||
@@ -284,7 +286,10 @@ class LocationOverlayService : Service() {
     val pool = networkPool ?: return
     if (connectivity.activeNetwork != null && serverWriteInFlight.compareAndSet(false, true)) {
       pool.execute {
-        try { post(account, "live", live) }
+        try {
+          val result = post(account, "live", live)
+          if (result?.optBoolean("standby") == true && account == owner()) standbyUntil = ms + 10000
+        }
         finally { serverWriteInFlight.set(false) }
       }
     }

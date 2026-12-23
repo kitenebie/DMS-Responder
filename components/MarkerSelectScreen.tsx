@@ -88,7 +88,7 @@ export const MarkerSelectScreen: React.FC<Props> = ({
           <View style={styles.backBtn} />
         )}
         <View style={styles.headerCenter}>
-          <Text style={[styles.headerTitle, { color: theme.text }]}>Choose unit</Text>
+          <Text style={[styles.headerTitle, { color: theme.text }]}>Choose marker</Text>
           <Text style={[styles.headerSub, { color: theme.textSecondary }]}>
             Select your response mode
           </Text>

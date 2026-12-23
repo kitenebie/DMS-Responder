@@ -7,6 +7,7 @@ import { invalidateNetwork } from './Domain';
 
 export type Change = {
   topic: string;
+  unitId?: number;
   reportId?: number;
   senderId?: number;
   typing?: boolean;
