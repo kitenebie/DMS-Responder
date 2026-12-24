@@ -30,6 +30,7 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
   const [showFullImage, setShowFullImage] = useState(false);
   const player = useAudioPlayer(require('../assets/alert.mp3'));
   const theme = getTheme(isDarkMode);
+  const shown = React.useRef<{ id: string; at: number } | null>(null);
 
   useEffect(() => {
     if (visible) {
@@ -76,6 +77,7 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
 
   const handleAccept = async () => {
     if (isLoading) return;
+    const delay = shown.current?.id === String(incident.id) ? Math.round(performance.now() - shown.current.at) : undefined;
     setIsLoading(true);
     setError('');
 
@@ -87,7 +89,7 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
         return;
       }
 
-      const success = await acceptIncident(userId, incident.id ?? '');
+      const success = await acceptIncident(userId, incident.id ?? '', delay);
       if (success) {
         stopAlert();
         setIsLoading(false);
@@ -146,7 +148,9 @@ export const IncomingModal: React.FC<IncomingModalProps> = ({
 
   return (
     <>
-    <Modal transparent visible={visible} animationType="fade" statusBarTranslucent>
+    <Modal key={incident.id} transparent visible={visible} animationType="fade" statusBarTranslucent onShow={() => {
+      if (shown.current?.id !== String(incident.id)) shown.current = { id: String(incident.id), at: performance.now() };
+    }}>
       <View style={styles.overlay}>
         <View style={[styles.modal, { backgroundColor: theme.surface }]}>
           <View style={{ alignSelf: 'center', width: 40, height: 4, borderRadius: 2, marginTop: 16, backgroundColor: theme.textSecondary }} />

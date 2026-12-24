@@ -181,6 +181,19 @@ const AppContent = () => {
   const [gpsReady, setGpsReady] = useState(false);
   const distanceM = useRouteStore(s => s.distanceM);
   const durationS = useRouteStore(s => s.durationS);
+  const routeReportId = useRouteStore(s => s.routeReportId);
+  const estimatedReport = useRef<string | null>(null);
+  useEffect(() => {
+    if (!routeReportId || routeReportId !== String(state.activeIncident?.id) ||
+        estimatedReport.current === routeReportId || distanceM == null || durationS == null ||
+        !/^\d+$/.test(routeReportId)) return;
+    estimatedReport.current = routeReportId;
+    api.post('/responder/team/performance/' + routeReportId + '/estimate', {
+      estimate_m: Math.round(distanceM), estimate_s: Math.round(durationS),
+    }).catch(() => {
+      if (estimatedReport.current === routeReportId) estimatedReport.current = null;
+    });
+  }, [routeReportId, state.activeIncident?.id, distanceM, durationS]);
   const routeProfile = useRouteStore(s => s.routeProfile);
   const accent = theme.primary;
   const [showLogoutModal, setShowLogoutModal] = useState(false);
@@ -1437,7 +1450,7 @@ const AppContent = () => {
             <Modal transparent visible={panel !== null} animationType="slide" onRequestClose={() => setPanel(null)}>
               <View style={{ flex: 1, backgroundColor: '#02091588', justifyContent: 'flex-end' }}>
                 <TouchableOpacity accessibilityLabel="Close" style={{ flex: 1 }} onPress={() => setPanel(null)} />
-                <ScrollView style={{ maxHeight: '85%', flexGrow: 0, backgroundColor: theme.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24 }}
+                <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: '85%', flexGrow: 0, backgroundColor: theme.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24 }}
                   contentContainerStyle={{ gap: 10, padding: 20, paddingBottom: insets.bottom + 20 }}>
                   <View style={{ alignSelf: 'center', borderRadius: 4, backgroundColor: theme.textSecondary, width: 46, height: 4 }} />
                   <Text style={{ fontSize: 24, color: theme.text, fontWeight: '800' }}>

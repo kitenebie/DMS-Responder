@@ -1,15 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Text, TouchableOpacity, View } from 'react-native';
+import { Image, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { api } from './lib/axios';
 import { getTheme } from '../src/utils';
+import { TeamPerformance } from './TeamPerformance';
 
 type Team = {
   unit_id: number;
   leader: number;
   co_leader_id: number | null;
   members: number[];
-  people: { id: number; name: string }[];
+  people: { id: number; name: string | null; profile_url: string | null }[];
 };
+
+function Avatar({ name, uri, dark }: { name: string; uri: string | null; dark: boolean }) {
+  const [failed, setFailed] = useState(false);
+  const theme = getTheme(dark);
+  const size = { width: 42, height: 42, borderRadius: 21 };
+  if (uri && !failed) return <Image source={{ uri }} style={size} onError={() => setFailed(true)} />;
+  return <View style={{ ...size, backgroundColor: theme.surface, alignItems: 'center', justifyContent: 'center' }}>
+    <Text style={{ color: theme.text, fontWeight: '700' }}>{name.split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase()}</Text>
+  </View>;
+}
 
 export function UnitTeam({ userId, unitId, dark, close }: {
   userId: number; unitId: number; dark: boolean; close: () => void;
@@ -18,20 +29,31 @@ export function UnitTeam({ userId, unitId, dark, close }: {
   const [team, setTeam] = useState<Team>();
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [search, setSearch] = useState('');
+  const [performance, setPerformance] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
     api.get<Team>('/responder/team', { signal: controller.signal }).then(({ data }) => {
       if (Number(data.unit_id) !== unitId) throw new Error();
       setTeam(data);
-    }).catch(() => {
-      if (!controller.signal.aborted) setError('Team unavailable. Check your assignment and connection.');
+    }).catch(e => {
+      if (!controller.signal.aborted) setError(e.response?.status === 409
+        ? 'Ask an admin to check your team’s agency assignments.'
+        : 'Team unavailable. Check your assignment and connection.');
     });
     return () => controller.abort();
   }, [unitId, userId]);
 
-  if (!team) return <Text style={{ color: theme.text }}>{error || 'Loading team…'}</Text>;
+  const switchView = <TouchableOpacity accessibilityRole="button" onPress={() => setPerformance(!performance)}
+    style={{ padding: 14, borderRadius: 12, backgroundColor: theme.surfaceAlt }}>
+    <Text style={{ color: theme.text, fontWeight: '700' }}>{performance ? '‹ Team roster' : 'Team performance  ›'}</Text>
+  </TouchableOpacity>;
+  if (performance) return <>{switchView}<TeamPerformance dark={dark} /></>;
+  if (!team) return <>{switchView}<Text style={{ color: theme.text }}>{error || 'Loading team…'}</Text></>;
   const editable = team.leader === userId;
+  const query = search.trim().toLowerCase();
+  const visible = team.people.filter(person => !query || person.name?.toLowerCase().includes(query));
 
   async function save() {
     if (!team || saving || !editable) return;
@@ -47,12 +69,20 @@ export function UnitTeam({ userId, unitId, dark, close }: {
   }
 
   return <>
+    {switchView}
     <Text style={{ color: theme.textSecondary }}>Unit {unitId} · {editable ? 'Choose one backup and your members. Tap again to remove.' : 'Assigned responders'}</Text>
-    {team.people.map(({ id, name }) => {
+    <TextInput accessibilityLabel="Search responders" placeholder="Search responders by name" value={search}
+      onChangeText={setSearch} autoCorrect={false} returnKeyType="search" placeholderTextColor={theme.textSecondary}
+      style={{ color: theme.text, backgroundColor: theme.surfaceAlt, padding: 14, borderRadius: 12 }} />
+    {!visible.length && <Text style={{ color: theme.textSecondary }}>No matching responders.</Text>}
+    {visible.map(({ id, name, profile_url }) => {
       const co = id === team.co_leader_id;
       const member = team.members.includes(id);
       return <View key={id} style={{ padding: 12, backgroundColor: theme.surfaceAlt, borderRadius: 12, gap: 8 }}>
-        <Text style={{ color: theme.text, fontWeight: '700' }}>{name}{id === userId ? ' (you)' : ''}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <Avatar key={profile_url} uri={profile_url} name={name?.trim() || 'Responder'} dark={dark} />
+          <Text style={{ flex: 1, color: theme.text, fontWeight: '700' }}>{name || 'Responder'}{id === userId ? ' (you)' : ''}</Text>
+        </View>
         {id === team.leader || !editable
           ? <Text style={{ color: theme.textSecondary }}>{id === team.leader ? 'Team leader' : co ? 'Co-leader' : 'Member'}</Text>
           : <View style={{ flexDirection: 'row', gap: 8 }}>

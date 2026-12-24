@@ -102,9 +102,11 @@ export const updateReportStatus = async (
 };
 
 // API functions for accept/decline incident
-export const acceptIncident = async (userId: string, reportId: string): Promise<boolean> => {
+export const acceptIncident = async (userId: string, reportId: string, delay?: number): Promise<boolean> => {
   try {
-    await api.post(`/responder/report/${userId}/${reportId}/accept`);
+    await api.post(`/responder/report/${userId}/${reportId}/accept`, {
+      accept_delay_ms: delay != null && delay >= 0 && delay <= 86400000 ? delay : undefined,
+    });
     console.log('Incident accepted successfully');
     return true;
   } catch (error) {

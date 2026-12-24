@@ -6,8 +6,9 @@ export function useMapFix(active: boolean, update: (fix: LocationCoords) => void
     if (!active) return;
     let mounted = true;
     let subscription: { remove: () => void } | null = null;
-    void locationService.watchPosition(fix => {
-      if (mounted) update(fix);
+    void locationService.watchPosition(() => {
+      const fix = locationService.getLastKnownLocation();
+      if (mounted && fix.capturedAtMs) update(fix);
     }).then(watch => {
       if (mounted) subscription = watch;
       else watch?.remove();

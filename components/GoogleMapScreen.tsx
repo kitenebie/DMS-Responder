@@ -275,6 +275,7 @@ const GoogleMapScreen = memo(function GoogleMapScreen({
     if (requestedDirectionKeyRef.current === directionKey) return;
     requestedDirectionKeyRef.current = directionKey;
     void fetchRoute({
+      reportId: String(incident.id),
       userLat: userLocation.latitude,
       userLng: userLocation.longitude,
       destLat: destination.lat,

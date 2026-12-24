@@ -15,7 +15,6 @@ import { Incident } from '../src/types';
 import Svg, { Circle, Path } from 'react-native-svg';
 import {
   MapView,
-  UserLocation,
   Camera,
   MarkerView,
   ShapeSource,
@@ -352,10 +351,6 @@ const MapScreen = memo(function MapScreen({
     };
   }, [useOfflineMap]);
 
-  const isValidHeading = useCallback((value: unknown): value is number => {
-    return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-  }, []);
-
   const setMovingBearingEnabled = useCallback(
     (enabled: boolean) => {
       if (onMovingBearingChange) {
@@ -571,6 +566,7 @@ const MapScreen = memo(function MapScreen({
     lastInitialRouteAttemptMsRef.current = now;
 
     fetchRoute({
+      reportId: String(incident.id),
       userLat,
       userLng,
       destLat,
@@ -620,6 +616,7 @@ const MapScreen = memo(function MapScreen({
           isReroutingRef.current = true;
           setIsRerouting(true);
           await fetchRoute({
+            reportId: String(incident.id),
             userLat: currentLocation.latitude,
             userLng: currentLocation.longitude,
             destLat,
@@ -665,24 +662,6 @@ const MapScreen = memo(function MapScreen({
       handleSetRouteProfile('foot');
     }
   }, [handleSetRouteProfile, markerKey]);
-
-  // Handle user location updates
-  const handleCameraUserLocationChange = useCallback(
-    (location: any) => {
-      if (location && location.coords) {
-        const { latitude, longitude, heading } = location.coords;
-        if (!isValidLatLng(latitude, longitude)) return;
-
-        const normalizedHeading = isValidHeading(heading) ? heading : undefined;
-        const capturedAtMs = location.timestamp ?? Date.now();
-        if (capturedAtMs <= (latestLocationRef.current?.capturedAtMs ?? 0)) return;
-        const nextLocation = { latitude, longitude, heading: normalizedHeading, capturedAtMs };
-
-        commitLocationState(nextLocation);
-      }
-    },
-    [commitLocationState, isValidHeading]
-  );
 
   // Off-route detection: checks every time userLocation updates.
   // If the responder is more than OFF_ROUTE_THRESHOLD_M meters away from
@@ -770,9 +749,6 @@ const MapScreen = memo(function MapScreen({
     setArrivalAlertIncidentId(incident.id);
   }, [arrivalAlertIncidentId, incident?.id, incidentDistanceMeters]);
 
-  const renderMode = 'normal';
-  const androidRenderMode = 'normal';
-
   // Route line color based on theme - made stronger and more vibrant
   const routeColor = isDarkMode ? '#00D9FF' : '#075AFF';
   const routeCasingColor = isDarkMode ? '#00BFFF' : '#397FFF';
@@ -845,15 +821,6 @@ const MapScreen = memo(function MapScreen({
           heading={isMovingBearingActive ? userLocation?.heading : undefined}
           animationDuration={0}
         />
-        {hasLocationPermission && (
-          <UserLocation
-            visible={false}
-            renderMode={renderMode}
-            androidRenderMode={androidRenderMode as any}
-            showsUserHeadingIndicator={false}
-            onUpdate={handleCameraUserLocationChange}
-          />
-        )}
 
         <BoundaryLayer />
 
@@ -976,7 +943,7 @@ const MapScreen = memo(function MapScreen({
   ), [
     serializedStyle, onMapPress, onMapRelease, setIsFollowingUser, isMovingBearingEnabled,
     setMovingBearingEnabled, isMovingBearingActive, mapHeading, initialCenter, isActive,
-    isFollowingUser, hasLocationPermission, handleCameraUserLocationChange, visibleRouteGeometry,
+    isFollowingUser, hasLocationPermission, visibleRouteGeometry,
     routeSourceId, routeLineId, routeCasingColor, routeColor, isRerouting, userLocation, responderCoordinate,
     markerImage, markerRotation, incident?.id, normalizedIncident, isDarkMode, pulseScale, pulseScale2,
     pulseOpacity, pulseOpacity2,

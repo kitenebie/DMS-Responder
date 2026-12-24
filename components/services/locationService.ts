@@ -195,24 +195,34 @@ class LocationService {
         console.log(`[Location] Normalized heading: ${normalizedHeading}`);
       }
 
-      // Update cache
-      this.locationState = {
-        current: { 
-          latitude, 
-          longitude,
-          heading: normalizedHeading,
-        },
-        lastUpdated: Date.now(),
-        accuracy: accuracy ?? undefined,
-        permissionStatus: this.locationState.permissionStatus,
-      };
-
-      console.log(`Location updated: ${latitude}, ${longitude} (accuracy: ${accuracy}m, heading: ${normalizedHeading ?? 'N/A'}°)`);
-      return { latitude, longitude, heading: normalizedHeading, capturedAtMs: locationResult.timestamp };
+      return this.updateMapFix({
+        latitude, longitude, heading: normalizedHeading, capturedAtMs: locationResult.timestamp,
+        accuracy: accuracy ?? undefined, speed: locationResult.coords.speed ?? undefined,
+      });
     } catch (error) {
       console.log(`Location fetch failed with accuracy ${options.accuracy}:`, error);
       return null;
     }
+  }
+
+  // Same display radius as DMS UnitGps. Uploaders still receive each original fix.
+  private anchorAccuracy = 0;
+
+  private updateMapFix(point: LocationCoords) {
+    const previous = this.locationState.current;
+    const ms = point.capturedAtMs;
+    if (!ms || ms > Date.now() + 5000 || ms < Date.now() - 15000 ||
+        ms <= (previous.capturedAtMs ?? 0)) return previous;
+    const accuracy = point.accuracy && point.accuracy > 0 ? point.accuracy : 12;
+    const radius = (point.speed ?? 0) >= 1 ? 2 : Math.max(3, Math.min(50, Math.max(accuracy, this.anchorAccuracy)));
+    if (previous.capturedAtMs && ms - previous.capturedAtMs <= 15000 &&
+        this.calculateDistance(previous, point) <= radius) {
+      point = { ...point, latitude: previous.latitude, longitude: previous.longitude, heading: previous.heading };
+    } else {
+      this.anchorAccuracy = accuracy;
+    }
+    this.locationState = { ...this.locationState, current: point, lastUpdated: ms, accuracy: point.accuracy };
+    return point;
   }
 
   // Watch position with callback
@@ -276,12 +286,7 @@ class LocationService {
           capturedAtMs: location.timestamp,
           speed: location.coords.speed ?? undefined,
         };
-        this.locationState = {
-          current: point,
-          lastUpdated: Date.now(),
-          accuracy: point.accuracy,
-          permissionStatus: this.locationState.permissionStatus,
-        };
+        this.updateMapFix(point);
         for (const listener of this.listeners) listener(point);
       }
     );

@@ -18,6 +18,7 @@ export interface RouteStep {
 type RouteProvider = 'openrouteservice' | 'osrm';
 
 interface RouteState {
+  routeReportId?: string;
   distanceM?: number;
   durationS?: number;
   routeGeometry: RouteGeometry | null;
@@ -28,6 +29,7 @@ interface RouteState {
   error: string | null;
   setRouteProfile: (profile: 'driving' | 'foot') => void;
   fetchRoute: (params: {
+    reportId?: string;
     userLat: number;
     userLng: number;
     destLat: number;
@@ -217,6 +219,7 @@ export const useRouteStore = create<RouteState>((set, get) => ({
     const cached = routeCache.get(key);
     if (cached && cached.expiresAt > Date.now()) {
       set({
+        routeReportId: params.reportId,
         distanceM: cached.distanceM,
         durationS: cached.durationS,
         routeGeometry: cached.geometry,
@@ -247,6 +250,7 @@ export const useRouteStore = create<RouteState>((set, get) => ({
       }
       if (activeRouteKey !== key) return;
       set({
+        routeReportId: params.reportId,
         distanceM: route.distanceM,
         durationS: route.durationS,
         routeGeometry: route.geometry,
@@ -267,6 +271,7 @@ export const useRouteStore = create<RouteState>((set, get) => ({
   clearRoute: () => {
     activeRouteKey = null;
     set({
+      routeReportId: undefined,
       distanceM: undefined,
       durationS: undefined,
       routeGeometry: null,

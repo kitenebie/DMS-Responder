@@ -42,15 +42,18 @@ export function locationQueue(storage: Storage, post: Post, user: number, unit: 
         !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 ||
         captured_at_ms > Date.now() + 5000) return;
     lastBucket = bucket;
-    const point = { lat, lng, captured_at_ms };
+    const point = { lat, lng, captured_at_ms,
+      accuracy_m: accuracy != null && accuracy >= 0 && accuracy <= 100000 ? accuracy : undefined,
+    };
     if (connected && Date.now() - captured_at_ms < 90_000) {
-      void post('/responder/location/live', { ...owner, ...point })
+      void post('/responder/location/live', { ...owner, ...point,
+        speed_mps: fix.speed != null && fix.speed >= 0 && fix.speed <= 1000 ? fix.speed : undefined,
+      })
         .then(() => { if (active) synced(true); })
         .catch(() => { if (active) synced(false); });
     }
     return storage.setItem(prefix + captured_at_ms, JSON.stringify({
       ...point,
-      accuracy_m: accuracy != null && accuracy >= 0 && accuracy <= 100000 ? accuracy : undefined,
       degree: heading != null && heading >= 0 && heading <= 360 ? heading : undefined,
     })).then(() => { if (active) changed?.(false); }).catch(() => console.warn('Unable to store GPS point'));
   }

@@ -283,6 +283,8 @@ class LocationOverlayService : Service() {
         ms / 5000 <= (lastFixSent?.time ?: 0L) / 5000) return
     lastFixSent = location
     val live = account.envelope().put("lat", location.latitude).put("lng", location.longitude).put("captured_at_ms", ms)
+    if (location.hasAccuracy() && location.accuracy in 0f..100000f) live.put("accuracy_m", location.accuracy)
+    if (location.hasSpeed() && location.speed in 0f..1000f) live.put("speed_mps", location.speed)
     val pool = networkPool ?: return
     if (connectivity.activeNetwork != null && serverWriteInFlight.compareAndSet(false, true)) {
       pool.execute {

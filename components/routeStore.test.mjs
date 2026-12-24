@@ -37,9 +37,11 @@ test('invalid driving geometry uses OSRM, walking never uses a driving route', a
   assert.equal(state().durationS, 360);
   assert.equal(state().routeGeometry.coordinates, coordinates);
   assert.equal(state().error, null);
-  await state().fetchRoute(params);
+  await state().fetchRoute({ ...params, reportId: '91' });
+  assert.equal(state().routeReportId, '91');
   assert.equal(calls.length, 2);
   state().clearRoute();
+  assert.equal(state().routeReportId, undefined);
   assert.equal(state().distanceM, undefined);
   assert.equal(state().durationS, undefined);
   state().setRouteProfile('foot');
